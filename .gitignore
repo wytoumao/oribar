@@ -1,0 +1,14 @@
+.build/
+build/
+qa_reports/
+demo/
+screenshots/
+.DS_Store
+__pycache__/
+*.pyc
+*.xcresult
+.verify-bugs.passed
+.live-e2e.passed
+qa-reports/
+test-artifacts/
+.privacy-denylist.local

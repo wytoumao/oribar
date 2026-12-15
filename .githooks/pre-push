@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+DIFF_BASE=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    if [[ "$local_sha" == "$ZERO_SHA" ]]; then
+        continue
+    fi
+    if [[ "$remote_sha" != "$ZERO_SHA" ]]; then
+        DIFF_BASE="$remote_sha"
+    elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+        DIFF_BASE="$(git merge-base "$local_sha" origin/main || true)"
+    fi
+done
+
+echo "==> [pre-push] Running static & unit gate (./scripts/verify_static.sh)..."
+if [[ -n "$DIFF_BASE" ]]; then
+    VERIFY_DIFF_BASE="$DIFF_BASE" "$REPO_ROOT/scripts/verify_static.sh"
+    TEST_FILES_CHANGED="$(git diff --name-only "${DIFF_BASE}..HEAD" | grep -E '^(Tests/|scripts/verify_|scripts/run_live_e2e|scripts/ui_lint\.py|\.github/workflows/|docs/bugs/BUG_CATALOG\.yaml)' || true)"
+    if [[ -n "$TEST_FILES_CHANGED" ]]; then
+        echo "==> [pre-push] Test/guard files changed in push; verifying Red->Green replay stamp..."
+        if ! python3 "$REPO_ROOT/scripts/verify_test_catches_bugs.py" --check-stamp; then
+            echo "BLOCKED: Run 'python3 scripts/verify_test_catches_bugs.py' before pushing test/guard changes." >&2
+            exit 1
+        fi
+    fi
+    RUNTIME_FILES_CHANGED="$(git diff --name-only "${DIFF_BASE}..HEAD" | grep -E '^(Sources/|Package\.swift$|scripts/run_live_e2e|scripts/verify_all\.sh|scripts/qa_report\.py)' || true)"
+    if [[ -n "$RUNTIME_FILES_CHANGED" ]]; then
+        echo "==> [pre-push] Runtime/E2E files changed in push; checking Live E2E proof & QA report stamp..."
+        if ! python3 "$REPO_ROOT/scripts/qa_report.py" --check-stamp; then
+            if [[ "${ORIBAR_ENFORCE_LIVE_E2E_GATE:-0}" == "1" ]]; then
+                echo "BLOCKED: Run unlocked './scripts/verify_all.sh' (which writes qa-reports/ & .live-e2e.passed) before pushing runtime changes." >&2
+                exit 1
+            else
+                echo "WARN: [shadow gate] Live desktop E2E not stamped yet (screen was locked during setup). Run unlocked './scripts/verify_all.sh' and flip ORIBAR_ENFORCE_LIVE_E2E_GATE:-0 -> :-1 once verified." >&2
+            fi
+        fi
+    fi
+else
+    "$REPO_ROOT/scripts/verify_static.sh"
+fi
+
+echo "==> [pre-push] All gates passed."

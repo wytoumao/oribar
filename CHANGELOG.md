@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to **Oribar（折羽）** are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-15
+
+### Added
+- **Local Encrypted Vault (`⌥K`)**:
+  - Offline local-only secret vault backed by **AES-256-GCM** encryption and **PBKDF2-HMAC-SHA256** key derivation in `Vault/vault.sqlite3`.
+  - Supports Accounts, API Keys/Tokens, Servers/SSH, Bank Cards, and Secure Notes with searchable titles/tags directly from the main launcher (`⌥Space`) while keeping secret payloads encrypted until unlocked.
+  - Daily **Touch ID** quick unlock combined with a **14-day mandatory master password** verification policy and auto-lock timer.
+  - One-click **Concealed Pasteboard** copy (`org.nspasteboard.ConcealedType` / `TransientType`) with automatic clipboard clearing.
+- **Core Launcher & Pinyin Search Engine (`⌥Space`)**:
+  - Non-activating floating launcher (`800×600`, `480pt / 319pt` split) plus `61pt` minimal bar mode and customizable global hotkeys.
+  - Sub-millisecond cached search with full Pinyin, initials, polyphone matching, CamelCase acronyms, custom aliases, per-item hotkeys, and frecency ranking.
+  - Built-in QuickLook preview pane (syntax-highlighted code, Markdown, PDF, images, media bar, expandable `.zip`/folder trees, and `⌘L` metadata view).
+  - Horizontal file navigation (`/` and `~`), `⌘N` quick document creation, and contextual Action Dock (`⌘` / `⌥` modifier overlays and `⌘K` expansion).
+- **Clipboard History & Dynamic Snippets (`⇧⌘C` / `⌥N`)**:
+  - Dual-view clipboard manager (stacked list & horizontal card grid) with `⌥1–6` type filters, plain-text paste (`⌥V`), multi-select merge, inline editing, and password-manager exclusions.
+  - Sequential Pasteboard (`⌘T`) with FIFO/LIFO stepping and multi-line splitting.
+  - Snippets Manager (`⌥N`) with dynamic placeholders (`{date}`, `{time}`, `{input}`, `{dropdown}`, `{clipboard}`, `{uuid}`, `{random}`, `{cursor}`), script execution, and `.orisnp` / `.oriconfs` archive import/export.
+- **Screenshot Studio, Vision OCR & Screen Recording (`⇧⌘A` / `⌥A` / `⇧⌥R` / `⇧⌘D`)**:
+  - Interactive region & window capture with RGB/HEX/HSL pixel loupe, shapes, arrows, 3 highlighter styles, mosaic/blur, step badges, spotlight, and beautifier backgrounds.
+  - Horizontal & vertical scrolling stitch, desktop Pin windows, edge Clothesline dock, and floating Drag Shelf (`⇧⌘D`).
+  - Offline Apple `Vision` multi-language OCR & QR decoding (`⌥A`), aligned Screenshot Translate, foreground Background Removal, and H.264 MP4 / animated GIF recording (`⇧⌥R`).
+- **Translate, AI Chat, Window Tiling & Utilities (`⌥D` / `⌥I` / `⌥F`)**:
+  - Multi-engine Translate (`⌥D`) with AI Word Dictionary, Markdown rendering, and TTS playback.
+  - Streaming AI Chat (`⌥I`) supporting DeepSeek / OpenAI-compatible providers, collapsible reasoning blocks, role shortcuts (`⌘1–9`), and one-click Paste Reply.
+  - 33 built-in Window Management tiling presets + custom grid builder, Quick Notes (`⌥F`), recursive Calculator with Chinese uppercase currency numerals, 150+ currency & 8 unit converters, JSON formatter, Unix timestamp converter, IP lookup, Process Killer, 19 macOS System Commands, inline `>` terminal runner, and browser bookmark/tab search.
+  - 9 Classic themes + native macOS 26+ Liquid Glass theme, 8-tab Preferences (`⌘,`), and Menu Bar quick panel.

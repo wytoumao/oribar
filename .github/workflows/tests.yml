@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  swift-static-and-unit:
+    name: Swift build, tests & static guards
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run static checks and swift test
+        env:
+          VERIFY_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SWIFT_TEST_CONFIG: release
+          SWIFT_TEST_NO_PARALLEL: "1"
+        run: |
+          if [[ "$VERIFY_DIFF_BASE" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${VERIFY_DIFF_BASE}^{commit}" 2>/dev/null; then
+            unset VERIFY_DIFF_BASE
+          fi
+          ./scripts/verify_static.sh
+          python3 scripts/verify_test_catches_bugs.py --list

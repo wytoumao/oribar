@@ -1,0 +1,250 @@
+project: oribar
+repo_url: https://github.com/wytoumao/oribar
+test_watch_globs:
+  - Tests/
+  - scripts/verify_*.py
+  - scripts/verify_*.sh
+  - scripts/run_live_e2e*
+  - scripts/qa_report.py
+  - scripts/verify_all.sh
+  - .github/workflows/
+
+bugs:
+  - id: BUG-O01
+    title: "Launcher search & settings freeze due to high idle CPU (67% throttling) and main-thread permission polling"
+    buggy_commit: null
+    fix_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter OribarAppTests"
+    user_input: "Trigger launcher hotkey, type rapidly, and open/switch settings tabs"
+    expected_output: "Main thread remains responsive, settings tab switch completes smoothly, and idle CPU stays low"
+
+  - id: BUG-O02
+    title: "Region screenshot shrinks screen momentarily and top hint HUD is clipped under Mac notch"
+    buggy_commit: null
+    fix_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter computeTopSafeInsetCoversNotchedAndExternalDisplays"
+    user_input: "Trigger region screenshot on notched Mac display (Shift+Cmd+A)"
+    expected_output: "Full display rect is preserved cleanly without shrinking and HUD inset clears safeArea/notch"
+
+  - id: BUG-O03
+    title: "Bottom-right drag shelf white block stays visible by default and cannot be dragged"
+    buggy_commit: null
+    fix_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter dragShelfDefaultsOffTogglesDropsClearsAndHidesCleanly"
+    user_input: "Launch Oribar with clean defaults and inspect drag shelf"
+    expected_output: "Drag shelf defaults to off and only appears when toggled or dragged cleanly"
+
+  - id: BUG-O04
+    title: "Switching from screen recorder to screenshot/OCR freezes UI with ghost .screenSaver overlay or misses capsule hit area"
+    buggy_commit: null
+    fix_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter captureAndRecordingCrossModeStateMachineNoStuckMode"
+    user_input: "Enter recording mode, click screenshot pill edge, switch to OCR/translation, and cancel"
+    expected_output: "Mode pill capsule hit area responds across full bounds, previous stream/overlay closes cleanly, zero ghost .screenSaver overlays"
+
+  - id: BUG-O05
+    title: "Settings Permissions view renders blank and tab edges miss clicks"
+    buggy_commit: null
+    fix_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter settingsTopTabsAndSidebarsFullAreaHitTest"
+    user_input: "Open Settings and click across all 8 tabs including left/right edges and Permissions panel"
+    expected_output: "All tabs respond across full hit bounds and render complete visible controls"
+
+  - id: BUG-O06
+    title: "Menu bar popover fails to dismiss on outside click or Escape key lifecycle"
+    buggy_commit: null
+    fix_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter menuBarPopoverDismissesOnOutsideClickResignActiveAndEscape"
+    user_input: "Click Oribar menu bar icon, click outside or press Esc, then reopen and repeat"
+    expected_output: "Popover dismisses reliably on outside click, app resign active, and Esc every cycle"
+
+  - id: BUG-O07
+    title: "Ad-hoc signing resets TCC screen recording / accessibility permissions on every rebuild"
+    buggy_commit: null
+    fix_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "bash -lc 'grep -Fq \"Oribar Local Dev\" scripts/build_app.sh && swift test --filter ThemeAndHotkeyTests'"
+    user_input: "Rebuild and verify Oribar.app signing configuration"
+    expected_output: "Build script selects Oribar Local Dev certificate identity before ad-hoc fallback so TCC grants persist"
+
+  - id: BUG-O08
+    title: "Clipboard panel selection sluggishness: hosting-view rebuild on modifier release, double-click gesture delay, first-mouse miss, and unpolled initial focus"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter clipboardListPanelSurvivesModifierReleaseAcceptsFirstMouseAndSelectsFirstItemImmediately"
+    user_input: "Open Clipboard via Shift+Cmd+C, release modifiers, click first item, and reopen after copying new text"
+    expected_output: "List and group hosting views remain intact, list accepts first mouse without background drag delay, and newest copied item is synced and focused at index 0"
+
+  - id: BUG-O09
+    title: "Clipboard image selection fails to copy/paste image data via Cmd+V, Cmd+C, or default-plain-text double-click"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter clipboardImageSelectionCopiesAndPastesImageDataUnderDefaultPlainTextAndShortcuts"
+    user_input: "Select an image in Clipboard history and copy/paste via Cmd+C, Cmd+V, or primary action with defaultPlainText enabled"
+    expected_output: "Both PNG and TIFF image data are written as a single NSPasteboardItem without wiping the pasteboard with empty text"
+
+  - id: BUG-O10
+    title: "Global Launcher search box and Clipboard search pill ignore Cmd+A select-all inside non-activating floating NSPanels"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter launcherGlobalSearchSupportsCommandASelectAllAndDeleteEvenWhenNonActivating"
+    user_input: "Open Global Launcher or Clipboard search, collapse caret, and press Cmd+A then Delete"
+    expected_output: "Search input auto-focuses on open and Cmd+A selects the entire query string for immediate deletion"
+
+  - id: BUG-O11
+    title: "Clipboard Cmd+Delete hijacked while editing search field hard-deletes the focused history row"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter clipboardCommandDeleteInSearchFieldEditsTextAndKeepsRows"
+    user_input: "Open Clipboard, type 'abc' in the search field, press Cmd+Delete"
+    expected_output: "Search text is deleted to line start; no clipboard row is deleted from SQLite"
+
+  - id: BUG-O12
+    title: "Filtered Clear Unpinned (Shift+Cmd+Delete) wipes unpinned rows outside the active filter with no confirmation"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter filteredClearDoesNotWipeOtherUnpinned"
+    user_input: "Filter Clipboard by 'abc' and Clear Unpinned; press Shift+Cmd+Delete once, Esc, then Shift+Cmd+Delete + Return"
+    expected_output: "Only visible unpinned rows in the filter are removed; a single Shift+Cmd+Delete only asks for confirmation; Esc cancels; Return confirms; pinned rows survive"
+
+  - id: BUG-O13
+    title: "Held Return auto-repeat confirms shutdown/restart/emptyTrash; Sleep has no confirmation"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter systemCommandConfirmIgnoresKeyRepeatAndSleepNeedsConfirm"
+    user_input: "Select Shut Down in Launcher, press Return and keep it held (auto-repeat) / press Return twice within milliseconds"
+    expected_output: "Confirmation stays pending; nothing executes until a deliberate Return after >=0.4s; Sleep requires confirmation by default"
+
+  - id: BUG-O14
+    title: "Settings Reset Defaults wipes config on a single click"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter resetDefaultsRequiresConfirmationAndKeepsBackup"
+    user_input: "Settings > About: click Reset Defaults, Cancel, then Reset Defaults > Back Up & Reset"
+    expected_output: "First click only opens a confirmation; Cancel keeps settings; confirm writes a .oriconfs backup to Backups/ before resetting"
+
+  - id: BUG-O15
+    title: "AI API key shown in plaintext field and persisted in plaintext SQLite"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter aiProviderApiKeyIsSecureAndNotPersistedInPlaintext"
+    user_input: "Enter an AI API key in AI Provider Setup and save; launch with a legacy plaintext key in SQLite"
+    expected_output: "Key field is a masked secure field (no plaintext AX value); SQLite bytes never contain the key; legacy plaintext is migrated to the secret store and scrubbed"
+
+  - id: BUG-O16
+    title: "Keyboard-clean overlay cannot become key; keystrokes leak to the focused app; no hold-Esc exit"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter keyboardCleanOverlayIsKeyAndSwallowsKeysAndHoldEscExits"
+    user_input: "Run 'Clean Screen & Keyboard', type keys, tap Esc, then hold Esc for 2 seconds"
+    expected_output: "Overlay is key and swallows every key; tapping Esc does nothing; holding Esc for 2s unlocks and closes the overlay"
+
+  - id: BUG-O17
+    title: "Translate/Notes open without focusing the first editable field; typed text is lost"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter translateAndNotesFocusFirstEditableOnOpenAndTypingLands"
+    user_input: "Open Translate (or Notes) and immediately type 'Hello Oribar'"
+    expected_output: "The editor is first responder on open and the typed text lands in the source/note text"
+
+  - id: BUG-O18
+    title: "Translate panel sits 4pt under the menu bar and its header overflows above the window frame"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter translatePanelChildrenStayInsideFrameWithTopGap"
+    user_input: "Open Translate with no results"
+    expected_output: "Panel top keeps >=8pt below the menu bar, content fits the panel height, and every AX child frame stays inside the window frame"
+
+  - id: BUG-O19
+    title: "AI provider sheet Cancel does not roll back preset edits; covered chat stays in the AX tree"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter deepSeekPresetCancelRollsBack"
+    user_input: "Open AI Provider Setup, click Use DeepSeek Preset, then Cancel"
+    expected_output: "Live provider config is unchanged and the service is not updated; only Save commits; underlying chat controls are hidden from AX while the sheet is open"
+
+  - id: BUG-O20
+    title: "AI role Cmd+1..9 shortcuts are advertised but not implemented; default role never highlighted"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter aiChatCommandDigitSwitchesSelectedRole"
+    user_input: "Load runtime AI roles, open AI Chat, press Cmd+2 then Cmd+3"
+    expected_output: "First runtime role is selected/highlighted by default; Cmd+N switches to the Nth role"
+
+  - id: BUG-O21
+    title: "Launcher executeRow during in-flight search runs the new first row instead of the chosen row"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter executeRowDoesNotResetToNewFirstRow"
+    user_input: "Type a new query in Launcher and press Cmd+2 before the new results arrive"
+    expected_output: "The visible row 2 the user chose is executed, never the fresh first result"
+
+  - id: BUG-O22
+    title: "Custom Layout Save & Apply bypasses validation; steps and saved layouts cannot be deleted"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter saveApplyRejectsEmptyAndDuplicate"
+    user_input: "Window Management > + Custom Layout > Save & Apply twice with the same name; delete a step; delete the saved layout"
+    expected_output: "Duplicate is rejected with an error instead of appended; steps have delete buttons; saved layouts can be deleted"
+
+  - id: BUG-O23
+    title: "Snippet/Note delete has no confirmation; Cmd+E opens text editor on clipboard image rows"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter snippetAndNoteDeleteRequireConfirmOrUndo"
+    user_input: "Click Delete on a snippet / note; press Cmd+E on a clipboard image row"
+    expected_output: "Delete only asks for confirmation (Cancel keeps it, Confirm Delete removes it); Cmd+E on an image row does nothing while text rows still open the editor"
+
+  - id: BUG-O24
+    title: "Settings > Clipboard Ignored Apps is read-only and re-adds removed default password managers"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter ignoredAppsCanBeAddedAndRemoved"
+    user_input: "Settings > Clipboard: remove com.1password.1password, enter a custom bundle ID and click Add"
+    expected_output: "Removed defaults stay absent in both settings and ClipboardConfiguration; custom bundle IDs are added cleanly without duplicates"
+
+  - id: BUG-O25
+    title: "Settings > About activity heatmap shows synthetic non-zero bars when usageStats is empty"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter heatmapIsEmptyForNewUser"
+    user_input: "Open Settings > About with zero recorded usage stats"
+    expected_output: "All heatmap cells are zero/empty (identical to all-zero stats) and show 'No activity recorded yet'"
+
+  - id: BUG-O26
+    title: "Notes New Note creates duplicate empty notes on repeated clicks"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter notesCreateNewDeduplicatesBlankNotes"
+    user_input: "Click New Note repeatedly before entering any content"
+    expected_output: "Reuses the existing untouched blank note instead of inserting duplicate blank notes"
+
+  - id: BUG-O27
+    title: "OCR and Screenshot Translate swallow errors as 'No recognizable text found in selection.'"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter ocrErrorIsDistinctFromNoText"
+    user_input: "Run OCR or Screenshot Translate when recognition or translation throws an error"
+    expected_output: "Displays the explicit failure message instead of 'No recognizable text found in selection.'"
+
+  - id: BUG-O28
+    title: "FileNavigationProvider synchronously builds previews for every entry before slicing to maxResults"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter fileNavigationBuildsPreviewOnlyForTopResults"
+    user_input: "List a directory with 5 matching text files and many trailing archive files using maxResults=5"
+    expected_output: "Sorts and slices first so only top-5 entries build previews without spawning subprocesses for trailing files"
+
+  - id: BUG-O29
+    title: "URL routing hides pinned Launcher and hide() leaves Launcher pin state stuck on"
+    buggy_commit: null
+    status: pre_repo_baseline
+    baseline_test_cmd: "swift test --filter launcherPinRespectedByRoutingAndResetOnHide"
+    user_input: "Pin Launcher, open another panel via URL route, then hide Launcher"
+    expected_output: "Pinned Launcher remains open when routing elsewhere, and hide() resets isPinned to false"
