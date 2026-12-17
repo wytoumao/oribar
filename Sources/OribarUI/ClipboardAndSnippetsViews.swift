@@ -1741,6 +1741,9 @@ public final class ClipboardWindowController {
 
     public func hideAll(restorePreviousApp: Bool = false) {
         removeKeyMonitor()
+        // Hidden mid-drag (Esc / hotkey): drop the drag so a late mouse-up cannot re-show preview / sequential panels.
+        stackDragStartOrigins = [:]
+        [groupPanel, searchPanel, listPanel, cardPanel, previewPanel, sequentialPanel].forEach { $0?.cancelUserDrag() }
         groupPanel?.orderOut(nil)
         searchPanel?.orderOut(nil)
         listPanel?.orderOut(nil)
@@ -1781,6 +1784,7 @@ public final class ClipboardWindowController {
         panel.onUserDragEnded = { [weak self] in
             guard let self else { return }
             self.stackDragStartOrigins = [:]
+            guard self.isVisible else { return }
             if self.viewModel.viewMode == .card {
                 if let cardPanel = self.cardPanel { self.rememberedCardOrigin = cardPanel.frame.origin }
             } else if let listPanel = self.listPanel {
@@ -1917,12 +1921,15 @@ public final class ClipboardWindowController {
 
         let previewFrameUsed: CGRect? = (previewPanel?.isVisible == true) ? previewPanel?.frame : nil
         let sSize = CGSize(width: 340, height: 480)
-        let preferredRightX = (previewFrameUsed?.maxX ?? anchorFrame.maxX) + 12
+        // Place it beside the whole list+preview group: the preview can sit on EITHER side of the list (it flips left
+        // once the stack is dragged toward the right edge), so "right of the preview" could land on the list (BUG-O33).
+        let groupMinX = min(anchorFrame.minX, previewFrameUsed?.minX ?? anchorFrame.minX)
+        let groupMaxX = max(anchorFrame.maxX, previewFrameUsed?.maxX ?? anchorFrame.maxX)
         let sx: CGFloat
-        if preferredRightX + sSize.width <= visible.maxX - 8 {
-            sx = preferredRightX
+        if groupMaxX + 12 + sSize.width <= visible.maxX - 8 {
+            sx = groupMaxX + 12
         } else {
-            sx = max(visible.minX + 8, anchorFrame.minX - sSize.width - 12)
+            sx = max(visible.minX + 8, groupMinX - sSize.width - 12)
         }
         let sy = max(visible.minY + 12, min(visible.maxY - sSize.height - 12, anchorFrame.maxY - sSize.height))
         let sFrame = CGRect(x: sx, y: sy, width: sSize.width, height: sSize.height)

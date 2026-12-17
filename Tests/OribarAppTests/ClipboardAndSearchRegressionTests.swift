@@ -403,6 +403,109 @@ extension OribarAppIntegrationTests {
         #expect(distanceFromTop >= 0 && distanceFromTop < 42, "BUG-O31: card-view search field drifted \(distanceFromTop) pt below the strip top (expected inside the 42 pt header row)")
     }
 
+    // MARK: - BUG-O32: hiding the clipboard while a drag is in progress must not resurrect panels on mouse-up
+
+    @Test @MainActor
+    func clipboardHideDuringDragLeavesNoGhostPanelsAfterMouseUp() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let container = AppContainer(
+            settingsStore: env.settingsStore,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            pasteboardClient: InMemoryPasteboardClient(),
+            presentInitAlerts: false
+        )
+        defer {
+            container.uiCoordinator.clipboardController.hideAll()
+            env.cleanup(container: container)
+        }
+        // Other tests in the same process can leave unrelated floating panels (HUD / toast) on screen: ignore those.
+        let unrelatedVisiblePanels = Set(NSApplication.shared.windows.compactMap { $0 as? OribarFloatingPanel }.filter(\.isVisible).map(ObjectIdentifier.init))
+        _ = try container.clipboardModule.clipboardStore.addText("Ghost Probe Item", at: Date())
+        let vm = container.uiCoordinator.clipboardViewModel
+        let controller = container.uiCoordinator.clipboardController
+        vm.viewMode = .dynamicList
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        vm.isPreviewPopoverVisible = true
+        vm.isSequentialModeActive = true
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+
+        let pill = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.searchPillSize))
+        #expect(Self.visibleFloatingPanel(size: ClipboardGeometry.previewPopoverSize) != nil, "precondition: preview panel is open")
+        #expect(Self.visibleFloatingPanel(size: CGSize(width: 340, height: 480)) != nil, "precondition: sequential panel is open")
+        let grab = NSPoint(x: 4, y: ClipboardGeometry.searchPillSize.height / 2)
+        try Self.sendMouse(.leftMouseDown, at: grab, in: pill)
+        try Self.sendMouse(.leftMouseDragged, at: NSPoint(x: grab.x + 30, y: grab.y + 10), in: pill)
+
+        // The clipboard gets closed (Esc / hotkey toggle) while the button is still held ...
+        controller.hideAll()
+        // ... and the system still delivers the mouse-up to the view that got the mouse-down. (A synthetic
+        // NSWindow.sendEvent is dropped for an ordered-out window in tests, so call what that view's mouseUp does.)
+        try Self.sendMouse(.leftMouseUp, at: NSPoint(x: grab.x + 30, y: grab.y + 10), in: pill)
+        // Deliver the mouse-up straight to the drag region (matched by type name: this file is also compiled against
+        // older commits by the bug-replay gate, where the type does not exist).
+        let upEvent = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: grab.x + 30, y: grab.y + 10), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: pill.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+        ))
+        func dragRegions(in view: NSView) -> [NSView] {
+            (String(describing: type(of: view)).contains("WindowDragRegionView") ? [view] : []) + view.subviews.flatMap(dragRegions(in:))
+        }
+        for region in dragRegions(in: try #require(pill.contentView)) { region.mouseUp(with: upEvent) }
+
+        // Checked immediately: on a real desktop the resurrected panels are not always cleaned up afterwards.
+        let ghosts = NSApp.windows.compactMap { $0 as? OribarFloatingPanel }.filter { $0.isVisible && !unrelatedVisiblePanels.contains(ObjectIdentifier($0)) }
+        #expect(ghosts.isEmpty, "BUG-O32: \(ghosts.count) clipboard panel(s) came back after hide + mouse-up: \(ghosts.map { $0.frame.size })")
+        #expect(!controller.isVisible, "BUG-O32: clipboard reports visible after hide + mouse-up")
+    }
+
+    // MARK: - BUG-O33: sequential panel must not be placed on top of the list when the preview sits on the left
+
+    @Test @MainActor
+    func clipboardSequentialPanelNeverCoversListWhenPreviewFlipsLeft() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let container = AppContainer(
+            settingsStore: env.settingsStore,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            pasteboardClient: InMemoryPasteboardClient(),
+            presentInitAlerts: false
+        )
+        defer {
+            container.uiCoordinator.clipboardController.hideAll()
+            env.cleanup(container: container)
+        }
+        _ = try container.clipboardModule.clipboardStore.addText("Overlap Probe Item", at: Date())
+        let vm = container.uiCoordinator.clipboardViewModel
+        let controller = container.uiCoordinator.clipboardController
+        vm.viewMode = .dynamicList
+        vm.showGroupBar = true
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+
+        // Park the whole stack against the right screen edge (where a user can drag it to), so the preview flips to the left.
+        let visible = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        let list = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.listPanelSize))
+        let dx = (visible.maxX - 20 - list.frame.width) - list.frame.minX
+        for size in [ClipboardGeometry.groupPillSize, ClipboardGeometry.searchPillSize, ClipboardGeometry.listPanelSize] {
+            let panel = try #require(Self.visibleFloatingPanel(size: size))
+            panel.setFrameOrigin(NSPoint(x: panel.frame.minX + dx, y: panel.frame.minY))
+        }
+        vm.isPreviewPopoverVisible = true
+        try await Self.pumpMainRunLoop(seconds: 0.15)
+        vm.isSequentialModeActive = true
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+
+        let preview = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.previewPopoverSize))
+        let sequential = try #require(Self.visibleFloatingPanel(size: CGSize(width: 340, height: 480)))
+        #expect(preview.frame.maxX <= list.frame.minX + 0.5, "precondition: preview should have flipped to the left of the list")
+        let overlap = list.frame.intersection(sequential.frame)
+        let area = overlap.isNull ? 0 : overlap.width * overlap.height
+        #expect(area == 0, "BUG-O33: sequential panel covers \(Int(area)) pt² of the list (list \(list.frame), sequential \(sequential.frame))")
+    }
+
     // MARK: - BUG-O09: Clipboard image selection copies/pastes real image data (even with Default Plain Text = true)
 
     @Test @MainActor

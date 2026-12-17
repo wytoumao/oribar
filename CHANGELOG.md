@@ -4,6 +4,12 @@ All notable changes to **Oribar（折羽）** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-17
+
+### Fixed
+- **No ghost clipboard panels after closing mid-drag.** If you hid the clipboard (hotkey / Esc) while still holding the mouse on the drag grip, releasing the button used to bring the preview / sequential panels back on screen. The drag is now cancelled when the window hides.
+- **Sequential-paste panel no longer covers the list.** After dragging the clipboard near the right screen edge the preview flips to the left of the list, and the sequential panel was placed on top of the list. It is now placed beside the whole list + preview group.
+
 ## [1.0.1] - 2026-12-17
 
 ### Fixed

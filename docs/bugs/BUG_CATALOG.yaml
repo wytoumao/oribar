@@ -270,3 +270,25 @@ bugs:
     expected_failure_pattern: "BUG-O31"
     user_input: "Open the clipboard in Card View and type a query that matches nothing"
     expected_output: "The search field stays in the 42 pt header row at the top of the strip instead of re-centering vertically"
+
+  - id: BUG-O32
+    title: "Clipboard: hiding the window (hotkey/Esc) while a drag is in progress resurrects ghost panels on mouse-up"
+    buggy_commit: 32f681a611b65d20298607e03fab90d8de896526
+    fix_commit: 50b0241
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh clipboardHideDuringDrag"
+    expected_failure_pattern: "BUG-O32"
+    user_input: "Hold the mouse on the clipboard grip, press the hotkey to hide the clipboard, then release the mouse"
+    expected_output: "The clipboard stays hidden; no preview / sequential / list panel reappears"
+
+  - id: BUG-O33
+    title: "Clipboard: sequential-paste panel covers the list when the stack is dragged near the right screen edge and the preview flips left"
+    buggy_commit: 00325069f3f7afa49cb69e39479183982329d61b
+    fix_commit: 50b0241
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh clipboardSequentialPanelNeverCovers"
+    expected_failure_pattern: "BUG-O33"
+    user_input: "Drag the clipboard stack to the right edge of the screen, open the preview, then enable sequential paste"
+    expected_output: "The sequential panel is placed beside the list+preview group and never overlaps the list"

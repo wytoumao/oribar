@@ -2310,7 +2310,7 @@ public class OribarFloatingPanel: NSPanel {
 
     /// Moves the panel by the distance between the grab point and the current mouse position.
     public func continueUserDrag(toWindowPoint point: NSPoint) {
-        guard let grab = userDragGrabPoint else { return }
+        guard let grab = userDragGrabPoint, isVisible else { return }
         var origin = frame.origin
         origin.x += point.x - grab.x
         origin.y += point.y - grab.y
@@ -2323,6 +2323,12 @@ public class OribarFloatingPanel: NSPanel {
         guard userDragGrabPoint != nil else { return }
         userDragGrabPoint = nil
         onUserDragEnded?()
+    }
+
+    /// Abandons a drag in progress without firing `onUserDragEnded` (the panel was hidden mid-drag; the system
+    /// may still deliver the mouse-up afterwards and it must not resurrect anything).
+    public func cancelUserDrag() {
+        userDragGrabPoint = nil
     }
 
     public override func mouseDragged(with event: NSEvent) {
