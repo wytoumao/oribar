@@ -138,6 +138,32 @@ public enum ClipboardGeometry {
     public static let cardStripSize = CGSize(width: 830, height: 207)
     public static let cardSize = CGSize(width: 156, height: 150)
     public static let cardSpacing: CGFloat = 10
+    /// Height of the stack that sits above the list panel (search pill + gap + group bar + gap).
+    public static let listStackTopReserve: CGFloat = searchPillSize.height + stackGap + groupPillSize.height + 6
+
+    /// Keeps a user-chosen (remembered) panel origin fully reachable: the panel body plus `topReserve`
+    /// (auxiliary panels stacked above it) must stay inside the visible frame of the screen that holds
+    /// most of it. Falls back to the first screen; returns `origin` untouched when no screen is known.
+    public static func clampedOrigin(
+        _ origin: CGPoint,
+        size: CGSize,
+        topReserve: CGFloat = 0,
+        in visibleFrames: [CGRect]
+    ) -> CGPoint {
+        guard let first = visibleFrames.first else { return origin }
+        let stack = CGRect(x: origin.x, y: origin.y, width: size.width, height: size.height + topReserve)
+        let target = visibleFrames.max { lhs, rhs in
+            let l = lhs.intersection(stack)
+            let r = rhs.intersection(stack)
+            return (l.isNull ? 0 : l.width * l.height) < (r.isNull ? 0 : r.width * r.height)
+        } ?? first
+        let maxX = max(target.minX, target.maxX - size.width)
+        let maxY = max(target.minY, target.maxY - size.height - topReserve)
+        return CGPoint(
+            x: min(max(origin.x, target.minX), maxX),
+            y: min(max(origin.y, target.minY), maxY)
+        )
+    }
 }
 
 public enum TranslateGeometry {

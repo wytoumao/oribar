@@ -4,6 +4,11 @@ All notable changes to **Oribar（折羽）** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-17
+
+### Fixed
+- **Clipboard window can now be moved.** Drag the grip (⋮⋮) or the empty edge of the search bar (or the header row in Card view) and the whole clipboard stack — group bar, search bar, list, preview and sequential panels — moves together. The position is remembered while Oribar is running and is always pulled back onto a visible screen when the clipboard reopens. The search field itself and the list rows are unaffected (clicking still selects instantly).
+
 ## [1.0.0] - 2026-12-15
 
 ### Added

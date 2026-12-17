@@ -1863,7 +1863,7 @@ public struct SettingsRootView: View {
                         HStack(spacing: 8) {
                             Text("Oribar（折羽）")
                                 .font(.system(size: 16, weight: .bold))
-                            Text("v1.0.0")
+                            Text("v1.0.1")
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)

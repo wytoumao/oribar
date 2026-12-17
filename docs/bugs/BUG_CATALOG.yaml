@@ -248,3 +248,25 @@ bugs:
     baseline_test_cmd: "swift test --filter launcherPinRespectedByRoutingAndResetOnHide"
     user_input: "Pin Launcher, open another panel via URL route, then hide Launcher"
     expected_output: "Pinned Launcher remains open when routing elsewhere, and hide() resets isPinned to false"
+
+  - id: BUG-O30
+    title: "Clipboard window cannot be moved: stacked panels disable dragging and reset to the default spot on every open"
+    buggy_commit: 00325069f3f7afa49cb69e39479183982329d61b
+    fix_commit: 32f681a
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh clipboardDragMoves"
+    expected_failure_pattern: "BUG-O30"
+    user_input: "Press and drag the clipboard search pill (grip / edge) or the card-strip header with the mouse, then close and reopen the clipboard"
+    expected_output: "The whole clipboard stack (group bar, search pill, list, preview) moves together with the pointer, stays on screen, and reopens where the user left it; the search field itself stays a text field and list rows keep instant first-click selection (BUG-O08)"
+
+  - id: BUG-O31
+    title: "Clipboard card view: search row drops to the middle of the strip when the card list is empty (no matches)"
+    buggy_commit: 00325069f3f7afa49cb69e39479183982329d61b
+    fix_commit: 86ac277
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh clipboardCardHeaderStaysPinned"
+    expected_failure_pattern: "BUG-O31"
+    user_input: "Open the clipboard in Card View and type a query that matches nothing"
+    expected_output: "The search field stays in the 42 pt header row at the top of the strip instead of re-centering vertically"

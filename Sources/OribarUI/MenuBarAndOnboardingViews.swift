@@ -466,7 +466,7 @@ public struct MenuBarPopoverView: View {
                     Text("Oribar")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(tokens.primaryText.swiftUIColor)
-                    Text(OribarL10n.pick(en: "v1.0.0 · Ready", zh: "折羽 · v1.0.0 · 就绪", language: lang))
+                    Text(OribarL10n.pick(en: "v1.0.1 · Ready", zh: "折羽 · v1.0.1 · 就绪", language: lang))
                         .font(.system(size: 10.5))
                         .foregroundColor(tokens.secondaryText.swiftUIColor)
                 }

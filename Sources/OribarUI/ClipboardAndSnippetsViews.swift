@@ -155,6 +155,7 @@ public struct ClipboardSearchPillView: View {
     public var forceShowFilterMenu: Bool
     public var forceShowGearMenu: Bool
 
+    @Environment(\.oribarIsOffscreenSnapshot) private var isOffscreenSnapshot
     @UIState private var showFilterMenu = false
     @UIState private var showGearMenu = false
     @FocusState private var isSearchFocused: Bool
@@ -175,6 +176,12 @@ public struct ClipboardSearchPillView: View {
 
     public var body: some View {
         HStack(spacing: 8) {
+            WindowDragGrip(
+                color: tokens.secondaryText.swiftUIColor,
+                tooltip: OribarL10n.pick(en: "Drag to move", zh: "拖动以移动窗口", language: language)
+            )
+            .padding(.trailing, -2)
+
             OribarTextField(
                 OribarL10n.pick(en: "Search Oribar Clipboard History", zh: "搜索 Oribar 历史剪贴板", language: language),
                 text: $viewModel.query,
@@ -235,6 +242,7 @@ public struct ClipboardSearchPillView: View {
         }
         .padding(.horizontal, 12)
         .frame(width: ClipboardGeometry.searchPillSize.width, height: ClipboardGeometry.searchPillSize.height)
+        .background { if !isOffscreenSnapshot { WindowDragRegion() } }
         .oribarSurface(tokens: tokens, cornerRadius: tokens.style == .glass ? 14 : 10)
     }
 }
@@ -831,6 +839,7 @@ public struct ClipboardCardStripView: View {
     public let language: String
     public var forceShowFilterMenu: Bool
 
+    @Environment(\.oribarIsOffscreenSnapshot) private var isOffscreenSnapshot
     @UIState private var showFilterMenu = false
 
     public init(
@@ -848,6 +857,12 @@ public struct ClipboardCardStripView: View {
     public var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
+                WindowDragGrip(
+                    color: tokens.secondaryText.swiftUIColor,
+                    tooltip: OribarL10n.pick(en: "Drag to move", zh: "拖动以移动窗口", language: language)
+                )
+                .padding(.trailing, -4)
+
                 OribarTextField(
                     OribarL10n.pick(en: "Search Oribar Clipboard History", zh: "搜索 Oribar 历史剪贴板", language: language),
                     text: $viewModel.query,
@@ -875,6 +890,7 @@ public struct ClipboardCardStripView: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 42)
+            .background { if !isOffscreenSnapshot { WindowDragRegion() } }
 
             OribarScrollArea(.horizontal, showsIndicators: false) {
                 HStack(spacing: ClipboardGeometry.cardSpacing) {
@@ -890,7 +906,8 @@ public struct ClipboardCardStripView: View {
                 .padding(.bottom, 12)
             }
         }
-        .frame(width: ClipboardGeometry.cardStripSize.width, height: ClipboardGeometry.cardStripSize.height)
+        // `.top`: with no results the (collapsed) card list must not let the stack re-center the search row (BUG-O31).
+        .frame(width: ClipboardGeometry.cardStripSize.width, height: ClipboardGeometry.cardStripSize.height, alignment: .top)
         .oribarSurface(tokens: tokens, cornerRadius: tokens.style == .glass ? 18 : 14)
         .overlay(alignment: .topTrailing) {
             if showFilterMenu || forceShowFilterMenu {
@@ -1454,6 +1471,12 @@ public final class ClipboardWindowController {
     private var previousFrontmostApp: NSRunningApplication?
     private var cancellables: Set<AnyCancellable> = []
 
+    /// Where the user last dragged the list stack / card strip (session-only, like the launcher's remembered frame).
+    private var rememberedListOrigin: CGPoint?
+    private var rememberedCardOrigin: CGPoint?
+    /// Origins of every visible stack panel at the moment a drag began; drag deltas are applied to these.
+    private var stackDragStartOrigins: [ObjectIdentifier: CGPoint] = [:]
+
     public init(
         viewModel: ClipboardViewModel,
         themeManager: ThemeManager = .shared,
@@ -1597,12 +1620,11 @@ public final class ClipboardWindowController {
             searchPanel?.orderOut(nil)
             groupPanel?.orderOut(nil)
             let size = ClipboardGeometry.cardStripSize
-            let frame = CGRect(
-                x: visible.midX - size.width / 2,
-                y: visible.minY + 110,
-                width: size.width,
-                height: size.height
-            )
+            let defaultOrigin = CGPoint(x: visible.midX - size.width / 2, y: visible.minY + 110)
+            let origin = rememberedCardOrigin.map {
+                ClipboardGeometry.clampedOrigin($0, size: size, in: NSScreen.screens.map(\.visibleFrame))
+            } ?? defaultOrigin
+            let frame = CGRect(origin: origin, size: size)
             let panel: OribarFloatingPanel
             if let existing = cardPanel {
                 panel = existing
@@ -1627,6 +1649,7 @@ public final class ClipboardWindowController {
             panel.onCancelOperation = { [weak self] in
                 self?.hideAll(restorePreviousApp: true)
             }
+            installStackDragHandlers(on: panel)
             syncAuxiliaryPanels()
             NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
@@ -1635,10 +1658,18 @@ public final class ClipboardWindowController {
             cardPanel?.orderOut(nil)
             let listSize = ClipboardGeometry.listPanelSize
             let pillSize = ClipboardGeometry.searchPillSize
-            let x = visible.midX - listSize.width / 2
-            let listY = visible.minY + 40
+            let defaultOrigin = CGPoint(x: visible.midX - listSize.width / 2, y: visible.minY + 40)
+            let listOrigin = rememberedListOrigin.map {
+                ClipboardGeometry.clampedOrigin(
+                    $0,
+                    size: listSize,
+                    topReserve: ClipboardGeometry.listStackTopReserve,
+                    in: NSScreen.screens.map(\.visibleFrame)
+                )
+            } ?? defaultOrigin
+            let x = listOrigin.x
 
-            let listFrame = CGRect(x: x, y: listY, width: listSize.width, height: listSize.height)
+            let listFrame = CGRect(x: x, y: listOrigin.y, width: listSize.width, height: listSize.height)
             let pillFrame = CGRect(x: x, y: listFrame.maxY + ClipboardGeometry.stackGap, width: pillSize.width, height: pillSize.height)
 
             let lp: OribarFloatingPanel
@@ -1669,6 +1700,7 @@ public final class ClipboardWindowController {
             lp.onCancelOperation = { [weak self] in
                 self?.hideAll(restorePreviousApp: true)
             }
+            installStackDragHandlers(on: lp)
 
             let sp: OribarFloatingPanel
             if let existing = searchPanel {
@@ -1695,6 +1727,7 @@ public final class ClipboardWindowController {
             sp.onCancelOperation = { [weak self] in
                 self?.hideAll(restorePreviousApp: true)
             }
+            installStackDragHandlers(on: sp)
 
             syncAuxiliaryPanels()
             lp.orderFront(nil)
@@ -1716,6 +1749,46 @@ public final class ClipboardWindowController {
         sequentialPanel?.orderOut(nil)
         if restorePreviousApp, let prev = previousFrontmostApp, !prev.isTerminated {
             prev.activate()
+        }
+    }
+
+    // MARK: - Dragging the whole clipboard stack
+
+    private var stackPanels: [OribarFloatingPanel] {
+        [groupPanel, searchPanel, listPanel, cardPanel, previewPanel, sequentialPanel]
+            .compactMap { $0 }
+            .filter(\.isVisible)
+    }
+
+    /// Any stack panel that hosts a `WindowDragRegion` drags every visible clipboard panel together.
+    private func installStackDragHandlers(on panel: OribarFloatingPanel) {
+        panel.onUserDragBegan = { [weak self] in
+            guard let self else { return }
+            self.stackDragStartOrigins = Dictionary(
+                uniqueKeysWithValues: self.stackPanels.map { (ObjectIdentifier($0), $0.frame.origin) }
+            )
+        }
+        panel.onUserDragMoved = { [weak self, weak panel] origin in
+            guard let self, let panel,
+                  let sourceStart = self.stackDragStartOrigins[ObjectIdentifier(panel)] else { return }
+            let dx = origin.x - sourceStart.x
+            let dy = origin.y - sourceStart.y
+            for other in self.stackPanels where other !== panel {
+                guard let start = self.stackDragStartOrigins[ObjectIdentifier(other)] else { continue }
+                other.setFrameOrigin(CGPoint(x: start.x + dx, y: start.y + dy))
+            }
+        }
+        panel.onUserDragEnded = { [weak self] in
+            guard let self else { return }
+            self.stackDragStartOrigins = [:]
+            if self.viewModel.viewMode == .card {
+                if let cardPanel = self.cardPanel { self.rememberedCardOrigin = cardPanel.frame.origin }
+            } else if let listPanel = self.listPanel {
+                self.rememberedListOrigin = listPanel.frame.origin
+            }
+            // Re-evaluate which side the preview / sequential panels fit on at the new position.
+            self.syncPreviewPanel()
+            self.syncSequentialPanel()
         }
     }
 
@@ -1780,6 +1853,7 @@ public final class ClipboardWindowController {
             }
             gp.onResignKeyCallback = { [weak self] in self?.handlePanelResignKey() }
             gp.onCancelOperation = { [weak self] in self?.hideAll(restorePreviousApp: true) }
+            installStackDragHandlers(on: gp)
             gp.orderFront(nil)
         } else {
             groupPanel?.orderOut(nil)
@@ -1827,6 +1901,7 @@ public final class ClipboardWindowController {
         }
         pp.onResignKeyCallback = { [weak self] in self?.handlePanelResignKey() }
         pp.onCancelOperation = { [weak self] in self?.hideAll(restorePreviousApp: true) }
+        installStackDragHandlers(on: pp)
         pp.orderFront(nil)
         return pFrame
     }
@@ -1875,6 +1950,7 @@ public final class ClipboardWindowController {
         }
         seqP.onResignKeyCallback = { [weak self] in self?.handlePanelResignKey() }
         seqP.onCancelOperation = { [weak self] in self?.hideAll(restorePreviousApp: true) }
+        installStackDragHandlers(on: seqP)
         seqP.orderFront(nil)
     }
 

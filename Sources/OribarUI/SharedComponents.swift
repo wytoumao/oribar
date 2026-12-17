@@ -1984,6 +1984,69 @@ internal final class FirstMouseHostingView<Content: View>: NSHostingView<Content
     }
 }
 
+/// Transparent region that drags its hosting `OribarFloatingPanel` (and, via the panel's `onUserDrag*`
+/// callbacks, any panels stacked with it). Place it as a `.background` behind non-interactive chrome
+/// (pill padding, header gaps, grip glyph); controls above it keep receiving their own clicks.
+/// Deliberately NOT used behind list rows: whole-window background dragging delayed row clicks (BUG-O08).
+struct WindowDragRegion: NSViewRepresentable {
+    var tooltip: String?
+
+    func makeNSView(context: Context) -> WindowDragRegionView {
+        let view = WindowDragRegionView()
+        view.toolTip = tooltip
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowDragRegionView, context: Context) {
+        nsView.toolTip = tooltip
+    }
+}
+
+final class WindowDragRegionView: NSView {
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private var panel: OribarFloatingPanel? { window as? OribarFloatingPanel }
+
+    override func mouseDown(with event: NSEvent) {
+        panel?.beginUserDrag(atWindowPoint: event.locationInWindow)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        panel?.continueUserDrag(toWindowPoint: event.locationInWindow)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        panel?.endUserDrag()
+    }
+}
+
+/// Subtle 2×3 dot grip that advertises a `WindowDragRegion` to the user.
+/// Drawn with plain shapes: an SF Symbol name that does not exist renders nothing (that shipped invisibly once).
+struct WindowDragGrip: View {
+    @Environment(\.oribarIsOffscreenSnapshot) private var isOffscreenSnapshot
+    let color: Color
+    let tooltip: String
+
+    private var dots: some View {
+        VStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 3) {
+                    Circle().fill(color.opacity(0.55)).frame(width: 3, height: 3)
+                    Circle().fill(color.opacity(0.55)).frame(width: 3, height: 3)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        dots
+            .allowsHitTesting(false) // SwiftUI hit-testing would swallow the click before the drag region sees it.
+            .frame(width: 14, height: 28)
+            .background { if !isOffscreenSnapshot { WindowDragRegion(tooltip: tooltip) } }
+    }
+}
+
 /// Installs a minimal Edit main menu (`⌘A`, `⌘C`, `⌘V`, `⌘X`, `⌘Z`, `⇧⌘Z`) for `.accessory` apps without binding `⌘Q`.
 @MainActor
 public enum StandardMainMenuInstaller {
@@ -2225,6 +2288,41 @@ public class OribarFloatingPanel: NSPanel {
             return
         }
         super.sendEvent(event)
+    }
+
+    // MARK: User drag (driven by `WindowDragRegion`)
+
+    /// Fired when the user starts dragging a `WindowDragRegion` hosted in this panel.
+    public var onUserDragBegan: (() -> Void)?
+    /// Fired after each drag step with the panel's new origin (screen coordinates).
+    public var onUserDragMoved: ((CGPoint) -> Void)?
+    /// Fired when the user releases a drag started from a `WindowDragRegion`.
+    public var onUserDragEnded: (() -> Void)?
+    private var userDragGrabPoint: NSPoint?
+
+    public var isUserDragging: Bool { userDragGrabPoint != nil }
+
+    /// `locationInWindow` is the mouse-down point in this panel's window coordinates.
+    public func beginUserDrag(atWindowPoint point: NSPoint) {
+        userDragGrabPoint = point
+        onUserDragBegan?()
+    }
+
+    /// Moves the panel by the distance between the grab point and the current mouse position.
+    public func continueUserDrag(toWindowPoint point: NSPoint) {
+        guard let grab = userDragGrabPoint else { return }
+        var origin = frame.origin
+        origin.x += point.x - grab.x
+        origin.y += point.y - grab.y
+        guard origin != frame.origin else { return }
+        setFrameOrigin(origin)
+        onUserDragMoved?(origin)
+    }
+
+    public func endUserDrag() {
+        guard userDragGrabPoint != nil else { return }
+        userDragGrabPoint = nil
+        onUserDragEnded?()
     }
 
     public override func mouseDragged(with event: NSEvent) {

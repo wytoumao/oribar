@@ -173,6 +173,236 @@ extension OribarAppIntegrationTests {
         #expect(vm.focusedItemID == vm.items.first?.id)
     }
 
+    // MARK: - BUG-O30: Clipboard window could not be moved (stack drags as one group, position remembered)
+
+    @MainActor
+    private static func visibleFloatingPanel(size: CGSize) -> OribarFloatingPanel? {
+        NSApp.windows.compactMap { $0 as? OribarFloatingPanel }.first {
+            $0.isVisible && $0.frame.size == size
+        }
+    }
+
+    /// Delivers a real left-mouse event through `NSWindow.sendEvent` (hit-testing included), like a physical drag.
+    @MainActor
+    private static func sendMouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) throws {
+        let event = try #require(NSEvent.mouseEvent(
+            with: type,
+            location: point,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: type == .leftMouseUp ? 0 : 1
+        ))
+        window.sendEvent(event)
+    }
+
+    @Test @MainActor
+    func clipboardDragMovesListStackAsGroupAndRemembersPosition() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let pb = InMemoryPasteboardClient()
+        let container = AppContainer(
+            settingsStore: env.settingsStore,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            pasteboardClient: pb,
+            presentInitAlerts: false
+        )
+        defer {
+            container.uiCoordinator.clipboardController.hideAll()
+            env.cleanup(container: container)
+        }
+
+        _ = try container.clipboardModule.clipboardStore.addText("Drag Me Around", at: Date())
+        let vm = container.uiCoordinator.clipboardViewModel
+        let controller = container.uiCoordinator.clipboardController
+        vm.viewMode = .dynamicList
+        vm.showGroupBar = true
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.15)
+
+        let pill = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.searchPillSize))
+        let list = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.listPanelSize))
+        let group = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.groupPillSize))
+        let pillBefore = pill.frame.origin
+        let listBefore = list.frame.origin
+        let groupBefore = group.frame.origin
+
+        // Hit-testing: grip + pill edge are drag regions, but the search field itself must stay a text field
+        // (clicking/selecting text must never drag the window).
+        // (Matched by type name so this file still compiles against historical commits during bug replay.)
+        let pillContent = try #require(pill.contentView)
+        let midY = ClipboardGeometry.searchPillSize.height / 2
+        func isDragRegion(at point: NSPoint) -> Bool {
+            pillContent.hitTest(point).map { String(describing: type(of: $0)).contains("WindowDragRegion") } ?? false
+        }
+        #expect(isDragRegion(at: NSPoint(x: 4, y: midY)), "BUG-O30: pill edge is not a drag region")
+        for x in stride(from: 12.0, through: 26.0, by: 2.0) {
+            #expect(isDragRegion(at: NSPoint(x: x, y: midY)), "BUG-O30: drag grip is not a drag region at x=\(x)")
+        }
+        #expect(!isDragRegion(at: NSPoint(x: 200, y: midY)), "search field must not act as a drag region")
+
+        // User grabs the empty left edge of the search pill and drags it up-right.
+        let grab = NSPoint(x: 4, y: ClipboardGeometry.searchPillSize.height / 2)
+        let delta = CGSize(width: 80, height: 30)
+        try Self.sendMouse(.leftMouseDown, at: grab, in: pill)
+        try Self.sendMouse(.leftMouseDragged, at: NSPoint(x: grab.x + delta.width, y: grab.y + delta.height), in: pill)
+        try Self.sendMouse(.leftMouseUp, at: NSPoint(x: grab.x + delta.width, y: grab.y + delta.height), in: pill)
+        try await Self.pumpMainRunLoop(seconds: 0.06)
+
+        #expect(abs(pill.frame.origin.x - (pillBefore.x + delta.width)) < 0.5, "BUG-O30: search pill did not follow the drag")
+        #expect(abs(pill.frame.origin.y - (pillBefore.y + delta.height)) < 0.5, "BUG-O30: search pill did not follow the drag")
+        #expect(abs(list.frame.origin.x - (listBefore.x + delta.width)) < 0.5, "BUG-O30: list panel did not move with the stack")
+        #expect(abs(list.frame.origin.y - (listBefore.y + delta.height)) < 0.5, "BUG-O30: list panel did not move with the stack")
+        #expect(abs(group.frame.origin.x - (groupBefore.x + delta.width)) < 0.5, "BUG-O30: group bar did not move with the stack")
+        #expect(abs(group.frame.origin.y - (groupBefore.y + delta.height)) < 0.5, "BUG-O30: group bar did not move with the stack")
+
+        // Closing and reopening the clipboard keeps the position the user chose.
+        let movedListOrigin = list.frame.origin
+        controller.hideAll()
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.15)
+        let listAfterReopen = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.listPanelSize))
+        #expect(abs(listAfterReopen.frame.origin.x - movedListOrigin.x) < 0.5, "BUG-O30: reopened clipboard forgot its moved position")
+        #expect(abs(listAfterReopen.frame.origin.y - movedListOrigin.y) < 0.5, "BUG-O30: reopened clipboard forgot its moved position")
+    }
+
+    @Test @MainActor
+    func clipboardDragMovesCardStripAndRemembersPosition() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let pb = InMemoryPasteboardClient()
+        let container = AppContainer(
+            settingsStore: env.settingsStore,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            pasteboardClient: pb,
+            presentInitAlerts: false
+        )
+        defer {
+            container.uiCoordinator.clipboardController.hideAll()
+            env.cleanup(container: container)
+        }
+
+        _ = try container.clipboardModule.clipboardStore.addText("Card Drag", at: Date())
+        let vm = container.uiCoordinator.clipboardViewModel
+        let controller = container.uiCoordinator.clipboardController
+        vm.viewMode = .card
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.15)
+
+        let strip = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.cardStripSize))
+        let before = strip.frame.origin
+
+        // Grab the empty left edge of the strip's search header row.
+        let grab = NSPoint(x: 4, y: ClipboardGeometry.cardStripSize.height - 21)
+        let delta = CGSize(width: 60, height: 20)
+        try Self.sendMouse(.leftMouseDown, at: grab, in: strip)
+        try Self.sendMouse(.leftMouseDragged, at: NSPoint(x: grab.x + delta.width, y: grab.y + delta.height), in: strip)
+        try Self.sendMouse(.leftMouseUp, at: NSPoint(x: grab.x + delta.width, y: grab.y + delta.height), in: strip)
+        try await Self.pumpMainRunLoop(seconds: 0.06)
+
+        #expect(abs(strip.frame.origin.x - (before.x + delta.width)) < 0.5, "BUG-O30: card strip did not follow the drag")
+        #expect(abs(strip.frame.origin.y - (before.y + delta.height)) < 0.5, "BUG-O30: card strip did not follow the drag")
+
+        let moved = strip.frame.origin
+        controller.hideAll()
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.15)
+        let reopened = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.cardStripSize))
+        #expect(abs(reopened.frame.origin.x - moved.x) < 0.5, "BUG-O30: reopened card strip forgot its moved position")
+        #expect(abs(reopened.frame.origin.y - moved.y) < 0.5, "BUG-O30: reopened card strip forgot its moved position")
+    }
+
+    /// The grip must actually be DRAWN (a nonexistent SF Symbol once rendered nothing while hit-testing still passed).
+    @Test @MainActor
+    func clipboardDragMovesGripIsVisibleInSearchPillAndCardHeader() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let container = AppContainer(
+            settingsStore: env.settingsStore,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            pasteboardClient: InMemoryPasteboardClient(),
+            presentInitAlerts: false
+        )
+        defer {
+            container.uiCoordinator.clipboardController.hideAll()
+            env.cleanup(container: container)
+        }
+        let vm = container.uiCoordinator.clipboardViewModel
+        let controller = container.uiCoordinator.clipboardController
+
+        func distinctColors(in view: NSView, rect: NSRect) -> Int {
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: rect) else { return 0 }
+            view.cacheDisplay(in: rect, to: rep)
+            var seen = Set<[UInt8]>()
+            for x in 0..<rep.pixelsWide {
+                for y in 0..<rep.pixelsHigh {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    seen.insert([UInt8(c.redComponent * 255), UInt8(c.greenComponent * 255), UInt8(c.blueComponent * 255), UInt8(c.alphaComponent * 255)])
+                }
+            }
+            return seen.count
+        }
+
+        // List mode: grip area of the search pill (x 12...26, vertically centered).
+        vm.viewMode = .dynamicList
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let pill = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.searchPillSize))
+        let pillView = try #require(pill.contentView)
+        let pillGrip = NSRect(x: 12, y: ClipboardGeometry.searchPillSize.height / 2 - 12, width: 14, height: 24)
+        #expect(distinctColors(in: pillView, rect: pillGrip) > 1, "BUG-O30: grip glyph is not drawn in the search pill")
+
+        // Card mode: grip area of the strip's header row.
+        controller.hideAll()
+        vm.viewMode = .card
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let strip = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.cardStripSize))
+        let stripView = try #require(strip.contentView)
+        // Header row is the top 42 pt; NSHostingView may be flipped (origin top-left) or not.
+        let stripGripY = stripView.isFlipped ? 21 - 12 : ClipboardGeometry.cardStripSize.height - 21 - 12
+        let stripGrip = NSRect(x: 14, y: stripGripY, width: 14, height: 24)
+        #expect(distinctColors(in: stripView, rect: stripGrip) > 1, "BUG-O30: grip glyph is not drawn in the card header")
+    }
+
+    // MARK: - BUG-O31: Card view search row must stay at the top when there are no results
+
+    @Test @MainActor
+    func clipboardCardHeaderStaysPinnedToTopWhenThereAreNoResults() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let container = AppContainer(
+            settingsStore: env.settingsStore,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            pasteboardClient: InMemoryPasteboardClient(),
+            presentInitAlerts: false
+        )
+        defer {
+            container.uiCoordinator.clipboardController.hideAll()
+            env.cleanup(container: container)
+        }
+        let vm = container.uiCoordinator.clipboardViewModel
+        let controller = container.uiCoordinator.clipboardController
+        vm.viewMode = .card
+        controller.show()   // fresh isolated store: zero history items => empty card list
+        try await Self.pumpMainRunLoop(seconds: 0.25)
+
+        let strip = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.cardStripSize))
+        func firstEditableField(in view: NSView?) -> NSTextField? {
+            guard let view else { return nil }
+            if let tf = view as? NSTextField, tf.isEditable { return tf }
+            for sub in view.subviews { if let hit = firstEditableField(in: sub) { return hit } }
+            return nil
+        }
+        let field = try #require(firstEditableField(in: strip.contentView))
+        let frame = field.convert(field.bounds, to: nil)   // window coords, origin bottom-left
+        let distanceFromTop = strip.frame.height - frame.maxY
+        #expect(distanceFromTop >= 0 && distanceFromTop < 42, "BUG-O31: card-view search field drifted \(distanceFromTop) pt below the strip top (expected inside the 42 pt header row)")
+    }
+
     // MARK: - BUG-O09: Clipboard image selection copies/pastes real image data (even with Default Plain Text = true)
 
     @Test @MainActor
