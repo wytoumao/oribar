@@ -1596,6 +1596,7 @@ public final class ClipboardWindowController {
     }
 
     public func show() {
+        stackHiddenByUser = false
         if !isVisible {
             let front = NSWorkspace.shared.frontmostApplication
             if front?.bundleIdentifier != Bundle.main.bundleIdentifier {
@@ -1742,6 +1743,7 @@ public final class ClipboardWindowController {
     public func hideAll(restorePreviousApp: Bool = false) {
         removeKeyMonitor()
         // Hidden mid-drag (Esc / hotkey): drop the drag so a late mouse-up cannot re-show preview / sequential panels.
+        stackHiddenByUser = true
         stackDragStartOrigins = [:]
         [groupPanel, searchPanel, listPanel, cardPanel, previewPanel, sequentialPanel].forEach { $0?.cancelUserDrag() }
         groupPanel?.orderOut(nil)
@@ -1757,6 +1759,9 @@ public final class ClipboardWindowController {
 
     // MARK: - Dragging the whole clipboard stack
 
+    /// True from `hideAll` until the next `show()`: a late mouse-up must not leave panels on screen in between.
+    private var stackHiddenByUser = false
+
     private var stackPanels: [OribarFloatingPanel] {
         [groupPanel, searchPanel, listPanel, cardPanel, previewPanel, sequentialPanel]
             .compactMap { $0 }
@@ -1765,6 +1770,21 @@ public final class ClipboardWindowController {
 
     /// Any stack panel that hosts a `WindowDragRegion` drags every visible clipboard panel together.
     private func installStackDragHandlers(on panel: OribarFloatingPanel) {
+        panel.onCancelledDragReleased = { [weak self] in
+            // Hidden mid-drag and now released: make sure nothing the release brought back stays on screen.
+            guard let self, self.stackHiddenByUser else { return }
+            let hide = { [weak self] in
+                guard let self, self.stackHiddenByUser else { return }
+                // Every panel, not just the ones AppKit reports as visible: the pressed window can be on screen
+                // (window server) while `isVisible` is already false.
+                [self.groupPanel, self.searchPanel, self.listPanel, self.cardPanel, self.previewPanel, self.sequentialPanel]
+                    .forEach { $0?.orderOut(nil) }
+            }
+            hide()
+            for delay in [0.0, 0.05, 0.15, 0.4, 1.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: hide)
+            }
+        }
         panel.onUserDragBegan = { [weak self] in
             guard let self else { return }
             self.stackDragStartOrigins = Dictionary(

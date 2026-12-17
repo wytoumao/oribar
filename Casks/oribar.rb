@@ -1,6 +1,6 @@
 cask "oribar" do
-  version "1.0.2"
-  sha256 "73b46eb13369f716e270b98a75f1925ebcad1b53e8976366dcb8668bf0ad5cac"
+  version "1.0.3"
+  sha256 "1fde3a80dced102e66f6d6aff7bc6be27fb9f5e235c92c11784017fa7ac607f8"
 
   url "https://github.com/wytoumao/oribar/releases/download/v#{version}/Oribar-#{version}.dmg"
   name "Oribar"

@@ -440,6 +440,8 @@ extension OribarAppIntegrationTests {
 
         // The clipboard gets closed (Esc / hotkey toggle) while the button is still held ...
         controller.hideAll()
+        // On a real desktop AppKit can also bring the pressed window (the pill) back at the release (seen live).
+        pill.orderFront(nil)
         // ... and the system still delivers the mouse-up to the view that got the mouse-down. (A synthetic
         // NSWindow.sendEvent is dropped for an ordered-out window in tests, so call what that view's mouseUp does.)
         try Self.sendMouse(.leftMouseUp, at: NSPoint(x: grab.x + 30, y: grab.y + 10), in: pill)
@@ -456,9 +458,16 @@ extension OribarAppIntegrationTests {
         for region in dragRegions(in: try #require(pill.contentView)) { region.mouseUp(with: upEvent) }
 
         // Checked immediately: on a real desktop the resurrected panels are not always cleaned up afterwards.
-        let ghosts = NSApp.windows.compactMap { $0 as? OribarFloatingPanel }.filter { $0.isVisible && !unrelatedVisiblePanels.contains(ObjectIdentifier($0)) }
+        let ghosts = NSApp.windows.compactMap { $0 as? OribarFloatingPanel }.filter { $0.isVisible && $0 !== pill && !unrelatedVisiblePanels.contains(ObjectIdentifier($0)) }
         #expect(ghosts.isEmpty, "BUG-O32: \(ghosts.count) clipboard panel(s) came back after hide + mouse-up: \(ghosts.map { $0.frame.size })")
         #expect(!controller.isVisible, "BUG-O32: clipboard reports visible after hide + mouse-up")
+
+        // The pressed window itself (the search pill) is also brought back by AppKit around the release (seen live on
+        // 1.0.2 and in the full-suite run): once the button is up it must be hidden again, shortly after.
+        try await Self.pumpMainRunLoop(seconds: 0.3)
+        let pillGhosts = NSApplication.shared.windows.compactMap { $0 as? OribarFloatingPanel }
+            .filter { $0.isVisible && !unrelatedVisiblePanels.contains(ObjectIdentifier($0)) }
+        #expect(pillGhosts.isEmpty, "BUG-O32: \(pillGhosts.count) panel(s) still on screen after the released drag: \(pillGhosts.map { $0.frame.size })")
     }
 
     // MARK: - BUG-O33: sequential panel must not be placed on top of the list when the preview sits on the left

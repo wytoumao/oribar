@@ -2298,6 +2298,10 @@ public class OribarFloatingPanel: NSPanel {
     public var onUserDragMoved: ((CGPoint) -> Void)?
     /// Fired when the user releases a drag started from a `WindowDragRegion`.
     public var onUserDragEnded: (() -> Void)?
+    /// Fired when the mouse button is released after `cancelUserDrag()` took a drag away mid-gesture. AppKit may
+    /// bring the window it was pressed in back on screen at that moment (seen live: the search pill reappeared).
+    public var onCancelledDragReleased: (() -> Void)?
+    private var dragCancelledWhileHeld = false
     private var userDragGrabPoint: NSPoint?
 
     public var isUserDragging: Bool { userDragGrabPoint != nil }
@@ -2328,7 +2332,27 @@ public class OribarFloatingPanel: NSPanel {
     /// Abandons a drag in progress without firing `onUserDragEnded` (the panel was hidden mid-drag; the system
     /// may still deliver the mouse-up afterwards and it must not resurrect anything).
     public func cancelUserDrag() {
+        let wasDragging = userDragGrabPoint != nil
         userDragGrabPoint = nil
+        guard wasDragging, !dragCancelledWhileHeld else { return }
+        dragCancelledWhileHeld = true
+        // An ordered-out window may never see the mouse-up (and AppKit may re-show it when it arrives), so poll the
+        // physical button instead of waiting for an event, then report the release.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+            self?.pollForCancelledDragRelease(attempts: 0)
+        }
+    }
+
+    private func pollForCancelledDragRelease(attempts: Int) {
+        guard dragCancelledWhileHeld else { return }
+        if !CGEventSource.buttonState(.combinedSessionState, button: .left) || attempts > 400 { // 400 x 25 ms = 10 s safety cap
+            dragCancelledWhileHeld = false
+            onCancelledDragReleased?()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+            self?.pollForCancelledDragRelease(attempts: attempts + 1)
+        }
     }
 
     public override func mouseDragged(with event: NSEvent) {
