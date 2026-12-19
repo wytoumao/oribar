@@ -349,3 +349,14 @@ bugs:
     expected_failure_pattern: "BUG-O38: menu-bar popover leaves the screen's visible frame by top=1[0-9]{2}pt"
     user_input: "Click the Oribar icon in the menu bar; close the menu and click it again"
     expected_output: "Both times the whole menu window is inside the screen's visible frame, below the menu bar"
+
+  - id: BUG-O39
+    title: "Clipboard: double-clicking a row without the Accessibility permission only copies it, silently (no paste into the source app, no permission request, no message)"
+    buggy_commit: 43122c8f2e823301cf41b0e38a8465128434b6a7
+    fix_commit: 36c8420
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh clipboardRowDoubleClickWithoutPastePermissionTellsTheUserWhyItOnlyCopied"
+    expected_failure_pattern: "BUG-O39: double-click only copied the row"
+    user_input: "Put the cursor in another app's text field, open the clipboard with its hotkey and double-click the 2nd row while Oribar lacks the Accessibility permission"
+    expected_output: "Oribar asks macOS for the permission and a toast says the row was copied and that direct paste needs Accessibility; with the permission the row is pasted straight into that text field (no manual ⌘V)"

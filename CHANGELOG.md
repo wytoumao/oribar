@@ -4,6 +4,12 @@ All notable changes to **Oribar（折羽）** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.5] - 2026-12-19
+
+### Fixed
+- **Double-clicking a clipboard row no longer leaves you to press ⌘V yourself without saying why.** Double-click, Return and ⌘1–9 paste the row straight into the app you opened the clipboard from, which macOS only allows once Oribar has the Accessibility permission. Without it Oribar used to copy the row and stay silent. It now asks macOS for the permission (once per launch) and shows a message that the row was copied and how to allow direct paste.
+- **Settings › Permissions pills announce their state.** VoiceOver now reads "Granted" / "Not granted"; before, only the icon color showed it.
+
 ## [1.0.4] - 2026-12-19
 
 ### Fixed

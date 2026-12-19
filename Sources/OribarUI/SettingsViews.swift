@@ -1863,7 +1863,7 @@ public struct SettingsRootView: View {
                         HStack(spacing: 8) {
                             Text("Oribar（折羽）")
                                 .font(.system(size: 16, weight: .bold))
-                            Text("v1.0.4")
+                            Text("v1.0.5")
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -2000,6 +2000,14 @@ public struct SettingsRootView: View {
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
+        // The icon color alone carries the state; VoiceOver (and the live E2E) read it from here.
+        .accessibilityValue(Self.permissionStateValue(granted: granted))
+    }
+
+    static func permissionStateValue(granted: Bool, language: String = SettingsStore.shared.snapshot.preferredLanguage) -> String {
+        granted
+            ? OribarL10n.pick(en: "Granted", zh: "已授权", language: language)
+            : OribarL10n.pick(en: "Not granted", zh: "未授权", language: language)
     }
 
     @ViewBuilder

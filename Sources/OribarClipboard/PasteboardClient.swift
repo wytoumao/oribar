@@ -327,8 +327,13 @@ public protocol PasteEventDispatching: Sendable {
 public struct SystemPasteEventDispatcher: PasteEventDispatching {
     public init() {}
 
+    /// Returns false when macOS would refuse the keystroke: only a process with the Accessibility permission may
+    /// post keys to other apps. In that case it asks macOS for the permission (see `requestAccessibilityOnce`).
     public func sendPasteShortcut() -> Bool {
-        guard AXIsProcessTrusted() else { return false }
+        guard AXIsProcessTrusted() else {
+            Self.requestAccessibilityOnce()
+            return false
+        }
         guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
         let vKeyCode: CGKeyCode = 9 // 'V'
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
@@ -340,5 +345,20 @@ public struct SystemPasteEventDispatcher: PasteEventDispatching {
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
         return true
+    }
+
+    private static let promptLock = NSLock()
+    private nonisolated(unsafe) static var didPromptForAccessibility = false
+
+    /// Shows the macOS prompt that adds Oribar to Privacy & Security › Accessibility, so the user can allow
+    /// direct paste. At most once per launch: repeated pastes must not stack system alerts.
+    static func requestAccessibilityOnce() {
+        promptLock.lock()
+        let alreadyPrompted = didPromptForAccessibility
+        didPromptForAccessibility = true
+        promptLock.unlock()
+        guard !alreadyPrompted else { return }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
     }
 }

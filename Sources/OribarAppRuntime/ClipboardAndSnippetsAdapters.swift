@@ -134,10 +134,22 @@ public final class ClipboardAdapter: ClipboardServicing {
         }
     }
 
+    /// Posts ⌘V into the app the clipboard was opened from. When macOS refuses it (no Accessibility permission;
+    /// the dispatcher then asks for it), the row is only on the pasteboard, so say so instead of failing silently.
     @MainActor
     public func dispatchSystemPaste() async {
-        guard AXIsProcessTrusted() else { return }
-        _ = clipboardStore.dispatchSystemPaste()
+        guard !clipboardStore.dispatchSystemPaste() else { return }
+        onErrorMessage?(Self.directPasteNeedsAccessibilityMessage())
+    }
+
+    static func directPasteNeedsAccessibilityMessage(
+        language: String = SettingsStore.shared.snapshot.preferredLanguage
+    ) -> String {
+        OribarL10n.pick(
+            en: "Copied. To paste straight into the app, allow Oribar in System Settings › Privacy & Security › Accessibility",
+            zh: "已复制。要直接粘贴到当前 App，请在 系统设置 › 隐私与安全性 › 辅助功能 中允许 Oribar",
+            language: language
+        )
     }
 
     @MainActor

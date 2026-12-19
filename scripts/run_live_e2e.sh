@@ -265,6 +265,7 @@ payload = {
         "使用真机 /Applications/Oribar.app 进程，通过 AXUIElement + CGEvent 模拟真人键盘鼠标操作。",
         "执行前后校验 Oribar/config.json、~/Library/Preferences plist SHA-256，剪贴板历史 (id, updated_at, last_used_at) 摘要，以及系统剪贴板全部类型二进制摘要零污染。",
         "按键黑名单：绝不向 Clipboard / Launcher 发送 ⌘⌫、⇧⌘⌫、⌘1…9；⌘2 只在确认焦点窗口为 AI Chat 后发送；绝不点击 Reset Defaults / Save & Apply / Save。",
+        "双击粘贴步骤 (BUG-O39) 只写入两条带随机 UUID 的标记行，结束后按文字定位、用其右键菜单 Delete 删除；系统剪贴板在步骤开始前须与基线一致，结束后在 Oribar 停止时恢复基线再重新启动 Oribar，避免被重新记录。",
         "性能遥测（100ms 原生内核采样）仅作为观测指标写入报告，与功能 E2E 门禁完全解耦。",
     ],
     "blocked_reasons": [blocked_reason] if blocked_reason else [],
@@ -380,6 +381,7 @@ cat > "$TMP_DIR/driver.swift" <<'SWIFT'
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CryptoKit
 import Foundation
 
 let pid = Int32(CommandLine.arguments[1])!
@@ -685,9 +687,16 @@ func recordSystemDialogs() {
     try? report.write(toFile: tmpDir.appendingPathComponent("dialogs_at_failure.txt"), atomically: true, encoding: .utf8)
 }
 
+/// Undoes what a step wrote to the user's data (e.g. the paste step's marker rows) when that step fails midway.
+var cleanupOnFail: (() -> Void)?
+
 func fail(_ msg: String) -> Never {
     fputs("FAIL: \(msg)\n", stderr)
     let shot = captureScreen("99_failure_state.png", caption: "失败时刻桌面状态截图")
+    if let cleanup = cleanupOnFail {
+        cleanupOnFail = nil
+        cleanup()
+    }
     recordSystemDialogs()
     recordStep("失败异常点", status: "FAIL", start: Date(), detail: msg, screenshot: shot)
     writeResultJSON()
@@ -1404,6 +1413,292 @@ print("PASS: Local Vault window open (680x480) + Esc close (read-only)")
 recordStep("Local Vault 打开与 Esc 关闭（只读）", start: s9Start, detail: "oribar://vault 打开 680×480 加密保险库窗口并响应 Esc 关闭，零数据写入", screenshot: shVault)
 Thread.sleep(forTimeInterval: 0.2)
 
+// 10. BUG-O39: double-clicking clipboard row 2 pastes it straight into the app the clipboard was opened from.
+// Zero pollution: the only clipboard rows touched are two UUID-tagged marker rows this step writes, deleted again
+// through their own context-menu "Delete" (never ⌘⌫ / Clear). The pasteboard must still equal the run's baseline
+// when the step starts; the shell restores it afterwards while Oribar is not running, so it is never re-recorded.
+var blockedReasons: [String] = []
+let s10Start = Date()
+let s10Name = "剪贴板双击第 2 行直接粘贴进来源 App 的输入框 (BUG-O39)"
+let runTmpDir = CommandLine.arguments[4]
+let baselinePasteboardDigest = CommandLine.arguments[5]
+let oribarSupportDir = NSHomeDirectory() + "/Library/Application Support/Oribar"
+let clipboardDBPath = oribarSupportDir + "/Databases/oribar.sqlite3"
+
+func generalPasteboardDigest() -> String {
+    // Same digest as the shell's pasteboard_tool, so it compares with the run's baseline.
+    var hasher = SHA256()
+    for item in NSPasteboard.general.pasteboardItems ?? [] {
+        var dict: [String: Data] = [:]
+        for type in item.types {
+            if let data = item.data(forType: type) { dict[type.rawValue] = data }
+        }
+        for key in dict.keys.sorted() {
+            hasher.update(data: Data(key.utf8))
+            hasher.update(data: dict[key] ?? Data())
+        }
+        hasher.update(data: Data("|item|".utf8))
+    }
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
+/// Read-only query against Oribar's clipboard database (sqlite3 -readonly, mode=ro).
+func clipboardSQL(_ sql: String) -> [String] {
+    let p = Process()
+    let out = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+    p.arguments = ["-readonly", "-cmd", ".timeout 3000", "file:\(clipboardDBPath)?mode=ro", sql]
+    p.standardOutput = out
+    p.standardError = Pipe()
+    guard (try? p.run()) != nil else { return [] }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+}
+
+func settingsWindowAX() -> AXUIElement? {
+    (axVal(appAX, kAXWindowsAttribute) as? [AXUIElement])?.first(where: {
+        ((axVal($0, kAXTitleAttribute) as? String) ?? "").contains("Settings")
+    })
+}
+
+/// Settings › General › Permissions: the Accessibility pill's AXValue ("Granted"/"已授权" or "Not granted"/"未授权").
+func oribarAccessibilityState() -> String {
+    openURL("oribar://settings")
+    guard waitUntil(2.0, { settingsWindowAX() != nil }) else {
+        fail("Settings window did not open for the Accessibility permission check")
+    }
+    var state = ""
+    // The permission probe runs off the main thread: wait for it to report, up to 3 s.
+    _ = waitUntil(3.0) {
+        guard let win = settingsWindowAX(),
+              let pill = findAXElement(win, matching: { elem, t, f in
+                  (axVal(elem, kAXRoleAttribute) as? String) == kAXButtonRole && f.width > 2
+                      && (t == "Accessibility" || t == "辅助功能")
+              }) else { return false }
+        state = (axVal(pill.0, kAXValueAttribute) as? String) ?? ""
+        return state == "Granted" || state == "已授权"
+    }
+    if let win = settingsWindowAX(),
+       let close = findAXElement(win, matching: { elem, _, f in
+           (axVal(elem, kAXSubroleAttribute) as? String) == kAXCloseButtonSubrole && f.width > 4
+       }) {
+        clickPoint(CGPoint(x: close.1.midX, y: close.1.midY))
+        _ = waitUntil(1.0) { settingsWindowAX() == nil }
+    }
+    return state
+}
+
+/// `waitUntil` for conditions on `NSWorkspace.frontmostApplication`: it only updates while the main run loop runs.
+func waitPumpingRunLoop(_ timeout: TimeInterval, _ cond: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if cond() { return true }
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.03))
+    }
+    return cond()
+}
+
+func frontmostPID() -> pid_t? {
+    NSWorkspace.shared.frontmostApplication?.processIdentifier
+}
+
+func postMouse(_ type: CGEventType, at pt: CGPoint, button: CGMouseButton = .left, clicks: Int64 = 1) {
+    guard let e = CGEvent(mouseEventSource: evSource, mouseType: type, mouseCursorPosition: pt, mouseButton: button) else { return }
+    e.flags = []
+    e.setIntegerValueField(.mouseEventClickState, value: clicks)
+    e.post(tap: .cghidEventTap)
+}
+
+func clipboardListWindowAX() -> AXUIElement? {
+    oribarWindow(width: ClipboardListSize.width, height: ClipboardListSize.height)
+}
+enum ClipboardListSize { static let width: CGFloat = 400; static let height: CGFloat = 542 }
+
+func clipboardRowFrame(containing text: String) -> CGRect? {
+    guard let win = clipboardListWindowAX() else { return nil }
+    var texts: [(String, CGRect)] = []
+    collectAXTexts(win, out: &texts)
+    return texts.first(where: { $0.0.contains(text) && $0.1.height > 0 })?.1
+}
+
+/// Deletes the row showing `text` through its context menu "Delete (⌘⌫)" (pressed via AX, never a coordinate guess).
+func deleteClipboardRowViaContextMenu(_ text: String) -> Bool {
+    guard let row = clipboardRowFrame(containing: text), let win = clipboardListWindowAX(), let winFrame = axFrameOf(win) else {
+        return false
+    }
+    let pt = CGPoint(x: winFrame.midX, y: row.midY)
+    postMouse(.mouseMoved, at: pt, button: .right, clicks: 0)
+    Thread.sleep(forTimeInterval: 0.05)
+    postMouse(.rightMouseDown, at: pt, button: .right)
+    Thread.sleep(forTimeInterval: 0.04)
+    postMouse(.rightMouseUp, at: pt, button: .right)
+    var deleteItem: AXUIElement?
+    _ = waitUntil(1.5) {
+        deleteItem = findAXElement(appAX, matching: { elem, t, f in
+            (axVal(elem, kAXRoleAttribute) as? String) == kAXMenuItemRole && t == "Delete (⌘⌫)" && f.width > 0
+        })?.0
+        return deleteItem != nil
+    }
+    guard let deleteItem else {
+        sendKey(keyCode: 53) // close whatever menu opened
+        return false
+    }
+    return AXUIElementPerformAction(deleteItem, kAXPressAction as CFString) == .success
+}
+
+func pressHotkey(keyCode: CGKeyCode, modifiers: Int) {
+    // HotkeyModifiers raw values: command 1, option 2, shift 4, control 8.
+    let order: [(Int, CGKeyCode, CGEventFlags)] = [(8, 59, .maskControl), (2, 58, .maskAlternate), (4, 56, .maskShift), (1, 55, .maskCommand)]
+    let held = order.filter { modifiers & $0.0 != 0 }
+    var flags: CGEventFlags = []
+    func post(_ code: CGKeyCode, _ down: Bool) {
+        guard let e = CGEvent(keyboardEventSource: evSource, virtualKey: code, keyDown: down) else { return }
+        e.flags = flags
+        e.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    for (_, code, flag) in held { flags.insert(flag); post(code, true) }
+    post(keyCode, true)
+    post(keyCode, false)
+    for (_, code, flag) in held.reversed() { flags.remove(flag); post(code, false) }
+}
+
+if generalPasteboardDigest() != baselinePasteboardDigest {
+    fail("System pasteboard changed before the paste step: an earlier step wrote NSPasteboard.general")
+}
+let accessibilityState = oribarAccessibilityState()
+let configJSON = (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: oribarSupportDir + "/config.json")))) as? [String: Any] ?? [:]
+let hotkey = configJSON["clipboardHotkey"] as? [String: Any] ?? [:]
+let hotkeyCode = hotkey["keyCode"] as? Int ?? -1
+let hotkeyMods = hotkey["modifiers"] as? Int ?? 0
+let capacity = configJSON["clipboardCapacity"] as? Int ?? 500
+let retentionDays = configJSON["clipboardRetentionDays"] as? Int ?? 0
+let unpinnedRows = Int(clipboardSQL("SELECT count(*) FROM clipboard_items WHERE is_pinned = 0;").first ?? "") ?? -1
+let expiringRows = retentionDays > 0
+    ? Int(clipboardSQL("SELECT count(*) FROM clipboard_items WHERE is_pinned = 0 AND last_used_at < \(Date().timeIntervalSince1970 - Double(retentionDays) * 86400 + 900);").first ?? "") ?? -1
+    : 0
+
+var s10Blocked: String?
+if accessibilityState.isEmpty {
+    fail("Settings › Accessibility permission pill exposes no granted state (AXValue empty)")
+} else if !(accessibilityState == "Granted" || accessibilityState == "已授权") {
+    s10Blocked = "Oribar 未获得「辅助功能」权限（设置页显示 \(accessibilityState)）：macOS 不允许它向其他 App 发送 ⌘V，双击直接粘贴无法验证。请在 系统设置 › 隐私与安全性 › 辅助功能 中允许 /Applications/Oribar.app 后重跑。"
+} else if hotkeyCode < 0 || (hotkey["isFnKey"] as? Bool ?? false) || hotkeyMods == 0 {
+    s10Blocked = "剪贴板快捷键 \(hotkey) 不是可模拟的「修饰键+按键」组合，无法像用户一样从外部 App 打开剪贴板。"
+} else if unpinnedRows < 0 || expiringRows < 0 {
+    s10Blocked = "无法只读查询剪贴板数据库 \(clipboardDBPath)，不写入标记行以免误伤历史记录。"
+} else if capacity > 0 && unpinnedRows + 2 > capacity {
+    s10Blocked = "剪贴板历史已有 \(unpinnedRows) 条未置顶记录（上限 \(capacity)），写入 2 条标记会挤掉最旧的真实记录，已跳过。"
+} else if expiringRows > 0 {
+    s10Blocked = "有 \(expiringRows) 条未置顶记录即将超过 \(retentionDays) 天保留期，写入标记会触发清理、删除它们，已跳过。"
+}
+
+if let reason = s10Blocked {
+    print("BLOCKED: \(s10Name): \(reason)")
+    blockedReasons.append(reason)
+    recordStep(s10Name, status: "BLOCKED", start: s10Start, detail: reason, screenshot: "")
+} else {
+    let tag = "ORIBARE2E" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+    let row2Text = "\(tag) second row"   // copied first -> row 2
+    let row1Text = "\(tag) first row"    // copied last  -> row 1
+    let targetOut = (runTmpDir as NSString).appendingPathComponent("paste_target_out.txt")
+    let target = Process()
+    target.executableURL = URL(fileURLWithPath: (runTmpDir as NSString).appendingPathComponent("paste_target"))
+    target.arguments = [targetOut]
+    func markerRowCount() -> Int {
+        Int(clipboardSQL("SELECT count(*) FROM clipboard_items WHERE plain_text LIKE '%\(tag)%';").first ?? "") ?? -1
+    }
+    func removeMarkers() {
+        if target.isRunning { target.terminate() }
+        guard markerRowCount() != 0 else { return }
+        openURL("oribar://clipboard?query=\(tag)")
+        _ = waitUntil(2.5) { clipboardRowFrame(containing: row1Text) != nil || clipboardRowFrame(containing: row2Text) != nil }
+        for text in [row1Text, row2Text] where clipboardRowFrame(containing: text) != nil {
+            _ = deleteClipboardRowViaContextMenu(text)
+            _ = waitUntil(1.5) { clipboardRowFrame(containing: text) == nil }
+        }
+        _ = waitUntil(1.5) { markerRowCount() == 0 }
+        sendKey(keyCode: 53)
+        _ = waitUntil(1.0) { clipboardListWindowAX() == nil }
+    }
+    cleanupOnFail = removeMarkers
+
+    do { try target.run() } catch { fail("Paste target app failed to launch: \(error)") }
+    guard waitPumpingRunLoop(5.0, { frontmostPID() == target.processIdentifier }) else {
+        fail("Paste target app never became the frontmost app")
+    }
+    for text in [row2Text, row1Text] {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        guard waitUntil(2.0, { clipboardSQL("SELECT count(*) FROM clipboard_items WHERE plain_text = '\(text)';").first == "1" }) else {
+            fail("Oribar did not record the copied marker row '\(text)'")
+        }
+        Thread.sleep(forTimeInterval: 0.15)
+    }
+
+    // Open the clipboard with the user's hotkey while the target is frontmost, filter to the two markers.
+    pressHotkey(keyCode: CGKeyCode(hotkeyCode), modifiers: hotkeyMods)
+    guard waitUntil(2.0, { clipboardListWindowAX() != nil }) else {
+        fail("Clipboard hotkey (keyCode \(hotkeyCode), modifiers \(hotkeyMods)) did not open the clipboard list")
+    }
+    Thread.sleep(forTimeInterval: 0.25)
+    sendUnicode(tag, delayUs: 4000)
+    var row1Frame: CGRect?
+    var row2Frame: CGRect?
+    guard waitUntil(2.0, {
+        row1Frame = clipboardRowFrame(containing: row1Text)
+        row2Frame = clipboardRowFrame(containing: row2Text)
+        return row1Frame != nil && row2Frame != nil
+    }), let r1 = row1Frame, let r2 = row2Frame, let listFrame = clipboardListWindowAX().flatMap(axFrameOf) else {
+        fail("Clipboard list did not show both marker rows for query \(tag)")
+    }
+    guard r1.midY < r2.midY else {
+        fail("Marker rows out of order: '\(row2Text)' (y=\(r2.midY)) should be row 2 below '\(row1Text)' (y=\(r1.midY))")
+    }
+    let shBefore = captureScreen("11_clipboard_before_double_click.png", caption: "外部输入框获得焦点后用快捷键打开剪贴板，过滤出两条标记，准备双击第 2 行")
+
+    // A real double click on row 2 (click state 1, then 2), like a person.
+    let pt = CGPoint(x: listFrame.midX, y: r2.midY)
+    postMouse(.mouseMoved, at: pt, clicks: 0)
+    Thread.sleep(forTimeInterval: 0.06)
+    postMouse(.leftMouseDown, at: pt, clicks: 1)
+    Thread.sleep(forTimeInterval: 0.03)
+    postMouse(.leftMouseUp, at: pt, clicks: 1)
+    Thread.sleep(forTimeInterval: 0.09)
+    postMouse(.leftMouseDown, at: pt, clicks: 2)
+    Thread.sleep(forTimeInterval: 0.03)
+    postMouse(.leftMouseUp, at: pt, clicks: 2)
+
+    var pasted = ""
+    let landed = waitUntil(3.0) {
+        pasted = (try? String(contentsOfFile: targetOut, encoding: .utf8)) ?? ""
+        return pasted.contains(row2Text)
+    }
+    let shAfter = captureScreen("12_clipboard_double_click_pasted.png", caption: "双击第 2 行后剪贴板自动关闭，内容直接出现在外部输入框光标处（无需再按 ⌘V）")
+    guard landed else {
+        fail("BUG-O39: double-clicking clipboard row 2 did not paste it into the app it was opened from (target text: \(pasted.debugDescription), pasteboard: \((NSPasteboard.general.string(forType: .string) ?? "nil").debugDescription))")
+    }
+    guard pasted == row2Text else {
+        fail("Double click pasted more than row 2 (target text: \(pasted.debugDescription))")
+    }
+    guard waitPumpingRunLoop(1.0, { frontmostPID() == target.processIdentifier }) else {
+        fail("After the paste the frontmost app is \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nil"), not the app the clipboard was opened from")
+    }
+    guard waitUntil(1.0, { clipboardListWindowAX() == nil }) else {
+        fail("Clipboard list stayed on screen after the double-click paste")
+    }
+    print("PASS: double-click on clipboard row 2 pasted '\(row2Text)' into the target app without a manual ⌘V")
+
+    cleanupOnFail = nil
+    removeMarkers()
+    guard markerRowCount() == 0 else {
+        fail("Could not delete the paste step's marker rows (\(markerRowCount()) left for tag \(tag))")
+    }
+    recordStep(s10Name, start: s10Start, detail: "外部输入框聚焦 → 快捷键打开剪贴板 → 真实双击第 2 行，0.0–3 s 内文字直接出现在输入框（无需手动 ⌘V），剪贴板自动关闭并切回来源 App；两条 UUID 标记行已通过右键菜单删除", screenshot: shAfter.isEmpty ? shBefore : shAfter)
+}
+Thread.sleep(forTimeInterval: 0.2)
+
 // 5. Zero leaked overlays / floating windows left on screen
 let s5Start = Date()
 guard waitUntil(0.8, {
@@ -1427,10 +1722,93 @@ print("PASS: every Oribar window fully on screen (\(onScreenChecks) checks, \(on
 recordStep("所有 Oribar 窗口完全位于屏幕可见区域内", start: Date(), detail: "\(onScreenChecks) 次检查共观测 \(onScreenWindowsChecked) 个窗口（含每张截图与菜单/AI 面板重开），全部位于可见区域内", screenshot: "")
 
 writeResultJSON()
+if !blockedReasons.isEmpty {
+    // Exit 2: every check that could run passed, but a step could not be verified on this machine.
+    try? blockedReasons.joined(separator: "\n").write(toFile: (runTmpDir as NSString).appendingPathComponent("blocked_reasons.txt"), atomically: true, encoding: .utf8)
+    exit(2)
+}
 SWIFT
 
+# Paste target for the BUG-O39 step: one text view, mirrored to a file on every change (what a chat box receives).
+cat > "$TMP_DIR/paste_target.swift" <<'SWIFT'
+import AppKit
+
+let outPath = CommandLine.arguments[1]
+
+final class PasteTargetDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
+    var window: NSWindow!
+    var textView: NSTextView!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let visible = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        window = NSWindow(
+            contentRect: CGRect(x: visible.minX + 60, y: visible.maxY - 260, width: 420, height: 160),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Oribar E2E Paste Target"
+        let scroll = NSScrollView(frame: window.contentView!.bounds)
+        scroll.autoresizingMask = [.width, .height]
+        textView = NSTextView(frame: scroll.bounds)
+        textView.isRichText = false
+        textView.delegate = self
+        scroll.documentView = textView
+        window.contentView = scroll
+        try? "".write(toFile: outPath, atomically: true, encoding: .utf8)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(textView)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func textDidChange(_ notification: Notification) {
+        try? textView.string.write(toFile: outPath, atomically: true, encoding: .utf8)
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+// ⌘V reaches a text view only as the Edit › Paste key equivalent: an app without a main menu ignores it.
+let mainMenu = NSMenu()
+let editItem = NSMenuItem()
+let editMenu = NSMenu(title: "Edit")
+editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+editItem.submenu = editMenu
+mainMenu.addItem(NSMenuItem())
+mainMenu.addItem(editItem)
+app.mainMenu = mainMenu
+let pasteTargetDelegate = PasteTargetDelegate()
+app.delegate = pasteTargetDelegate
+app.run()
+SWIFT
+
+# The paste step leaves its own row on the pasteboard, and Oribar records every pasteboard change it sees. So the
+# baseline goes back while Oribar is not running: on launch Oribar adopts the current pasteboard without recording it.
+restore_pasteboard_with_oribar_stopped() {
+    if [[ "$(pasteboard_tool hash "$TMP_DIR/pb_saved.plist")" == "$H_PB_BEFORE" ]]; then
+        return 0
+    fi
+    echo "==> Restoring the baseline pasteboard while Oribar is stopped (so Oribar does not record it again)..."
+    pkill -x Oribar 2>/dev/null || true
+    for _ in $(seq 1 50); do
+        pgrep -x Oribar >/dev/null 2>&1 || break
+        sleep 0.1
+    done
+    pasteboard_tool restore "$TMP_DIR/pb_saved.plist" >/dev/null
+    open -g "$APP_PATH"
+    for _ in $(seq 1 50); do
+        pgrep -x Oribar >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+    sleep 2
+}
+
+swiftc -O "$TMP_DIR/paste_target.swift" -o "$TMP_DIR/paste_target"
 swiftc -O "$TMP_DIR/driver.swift" -o "$TMP_DIR/live_e2e_driver"
-if ! "$TMP_DIR/live_e2e_driver" "$ORIBAR_PID" "$SHOTS_DIR" "$TMP_DIR/driver_result.json" "$TMP_DIR"; then
+DRIVER_RC=0
+"$TMP_DIR/live_e2e_driver" "$ORIBAR_PID" "$SHOTS_DIR" "$TMP_DIR/driver_result.json" "$TMP_DIR" "$H_PB_BEFORE" || DRIVER_RC=$?
+if [[ "$DRIVER_RC" -ne 0 && "$DRIVER_RC" -ne 2 ]]; then
+    restore_pasteboard_with_oribar_stopped
     emit_qa_report "FAIL" "live_e2e_driver assertions failed" "" 0
     exit 1
 fi
@@ -1442,6 +1820,7 @@ if [[ -n "$PERF_MON_PID" ]]; then
     PERF_COOL_END="$(python3 -c 'import time; print(f"{time.time():.3f}")')"
 fi
 finalize_perf_telemetry
+restore_pasteboard_with_oribar_stopped
 
 echo "==> Verifying user config & preferences zero-pollution..."
 H_CONFIG_AFTER="$(hash_or_missing "$CONFIG_FILE")"
@@ -1472,6 +1851,12 @@ if ! diff -u "$TMP_DIR/prefs_before.txt" "$TMP_DIR/prefs_after.txt"; then
     exit 1
 fi
 
+if [[ "$DRIVER_RC" -eq 2 ]]; then
+    BLOCKED_REASON="$(cat "$TMP_DIR/blocked_reasons.txt" 2>/dev/null || echo "driver reported a step it could not verify")"
+    echo "BLOCKED: ${BLOCKED_REASON}" >&2
+    emit_qa_report "BLOCKED" "BLOCKED: ${BLOCKED_REASON}" "$BLOCKED_REASON" 0 "用户配置与偏好文件零污染校验" "PASS" "Oribar config.json、plist、剪贴板历史行与系统剪贴板二进制均零污染"
+    exit 2
+fi
 emit_qa_report "PASS" "" "" 1 "用户配置与偏好文件零污染校验" "PASS" "Oribar config.json、plist、剪贴板历史行与系统剪贴板二进制均零污染"
 if [[ -f "$RUN_DIR/perf_summary.json" ]]; then
     python3 - "$RUN_DIR/perf_summary.json" <<'PY' || true

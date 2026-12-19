@@ -656,6 +656,99 @@ extension OribarAppIntegrationTests {
         #expect(uniquePB.data(forType: .png) != nil)
     }
 
+    // MARK: - BUG-O39: double-clicking a clipboard row without the Accessibility permission only copied, silently
+
+    /// Stands in for macOS refusing the synthetic ⌘V: a process without the Accessibility permission cannot post
+    /// keystrokes to other apps, so `SystemPasteEventDispatcher` returns false.
+    private final class RefusingPasteEventDispatcher: PasteEventDispatching, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _sendCount = 0
+
+        var sendCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return _sendCount
+        }
+
+        func sendPasteShortcut() -> Bool {
+            lock.lock()
+            _sendCount += 1
+            lock.unlock()
+            return false
+        }
+    }
+
+    @Test @MainActor
+    func clipboardRowDoubleClickWithoutPastePermissionTellsTheUserWhyItOnlyCopied() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let uniquePB = NSPasteboard.withUniqueName()
+        let pbClient = SystemPasteboardClient(
+            pasteboard: uniquePB,
+            frontmostAppProvider: { ("com.apple.TextEdit", "TextEdit") }
+        )
+        let pasteboardDir = env.rootDir.appendingPathComponent("Pasteboard", isDirectory: true)
+        try FileManager.default.createDirectory(at: pasteboardDir, withIntermediateDirectories: true)
+        let sqlite = try SQLiteStore.inMemory()
+        let module = try OribarClipboardModule(
+            sqliteStore: sqlite,
+            storageDirectory: pasteboardDir,
+            pasteboardClient: pbClient,
+            pasteEventDispatcher: RefusingPasteEventDispatcher(),
+            configuration: ClipboardConfiguration(snapshot: env.settingsStore.snapshot)
+        )
+        let adapter = ClipboardAdapter(
+            clipboardStore: module.clipboardStore,
+            sequentialQueue: module.sequentialQueue,
+            sqliteStore: sqlite,
+            storageDirectory: pasteboardDir
+        )
+        var notices: [String] = []
+        adapter.onErrorMessage = { notices.append($0) }
+        let vm = ClipboardViewModel(settingsStore: env.settingsStore, service: adapter)
+        let controller = ClipboardWindowController(
+            viewModel: vm,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            settingsStore: env.settingsStore
+        )
+        vm.onDismiss = { [weak controller] in controller?.hideAll() }
+        let disableAX = Self.pointerEnableAXTree()
+        defer {
+            disableAX()
+            controller.hideAll()
+            module.stopMonitoring()
+            env.cleanup()
+        }
+
+        // Two copies: the newest is row 1, the one the user wants is row 2.
+        let older = "BUG-O39 second row \(UUID().uuidString.prefix(8))"
+        let newest = "BUG-O39 first row \(UUID().uuidString.prefix(8))"
+        uniquePB.clearContents()
+        uniquePB.setString(older, forType: .string)
+        let olderItem = try #require(try module.clipboardStore.pollOnce(at: Date().addingTimeInterval(-5)))
+        uniquePB.clearContents()
+        uniquePB.setString(newest, forType: .string)
+        _ = try #require(try module.clipboardStore.pollOnce())
+
+        vm.viewMode = .dynamicList
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.3)
+        let list = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.listPanelSize))
+        #expect(vm.items.map(\.id).dropFirst().first == olderItem.id, "precondition: the older copy is row 2 (rows: \(vm.items.map(\.text)))")
+
+        // Real double click on row 2 (AppKit event path, clickCount 1 then 2), as the user does.
+        let fallback = NSPoint(x: list.frame.width / 2, y: list.frame.height - (8 + 46 + 4 + 23))
+        let row2 = Self.pointerAXCenter(in: list, fallback: fallback) { $0.contains(older) }
+        try Self.appClick(at: row2, in: list, clickCount: 1)
+        try Self.appClick(at: row2, in: list, clickCount: 2)
+        try await Self.pumpMainRunLoop(seconds: 0.6)
+
+        #expect(vm.focusedItemID == olderItem.id, "precondition: the double click landed on row 2 (focused \(vm.focusedItemID ?? "nil"))")
+        #expect(uniquePB.string(forType: .string) == older, "the double-clicked row must be on the pasteboard as the fallback")
+        let toldWhy = notices.contains { $0.contains("Accessibility") || $0.contains("辅助功能") }
+        #expect(toldWhy, "BUG-O39: double-click only copied the row: macOS refused the synthetic ⌘V (no Accessibility permission) and the user was not told why (notices: \(notices))")
+    }
+
     // MARK: - BUG-O10: Global Search & Clipboard Search Cmd+A Select All + Delete
 
     @Test @MainActor
