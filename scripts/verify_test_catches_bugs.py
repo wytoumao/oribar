@@ -186,7 +186,41 @@ def compute_test_tree_hash(globs: list[str]) -> str:
     return h.hexdigest()
 
 
+_CLT_FW = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
+_CLT_USRLIB = "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
+_IS_CLT_ONLY: bool | None = None
+
+
+def _needs_clt_testing_flags() -> bool:
+    global _IS_CLT_ONLY
+    if _IS_CLT_ONLY is None:
+        dev_dir = os.environ.get("DEVELOPER_DIR")
+        if not dev_dir:
+            try:
+                dev_dir = subprocess.check_output(["xcode-select", "-p"], text=True).strip()
+            except Exception:
+                dev_dir = ""
+        _IS_CLT_ONLY = (
+            dev_dir == "/Library/Developer/CommandLineTools"
+            and os.path.isdir(os.path.join(_CLT_FW, "Testing.framework"))
+        )
+    return _IS_CLT_ONLY
+
+
+def _inject_clt_swift_test_flags(cmd: str) -> str:
+    if not _needs_clt_testing_flags() or "swift test " not in cmd or "-Xswiftc" in cmd:
+        return cmd
+    flags = (
+        f"-Xswiftc -F -Xswiftc {_CLT_FW} "
+        f"-Xlinker -F -Xlinker {_CLT_FW} "
+        f"-Xlinker -rpath -Xlinker {_CLT_FW} "
+        f"-Xlinker -rpath -Xlinker {_CLT_USRLIB}"
+    )
+    return cmd.replace("swift test ", f"swift test {flags} ", 1)
+
+
 def run_shell(cmd: str, cwd: Path, env: dict[str, str], timeout: int = 600) -> tuple[int, str, float]:
+    cmd = _inject_clt_swift_test_flags(cmd)
     t0 = time.monotonic()
     res = subprocess.run(
         ["bash", "-lc", cmd],

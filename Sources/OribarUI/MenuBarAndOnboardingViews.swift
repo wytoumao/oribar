@@ -466,7 +466,7 @@ public struct MenuBarPopoverView: View {
                     Text("Oribar")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(tokens.primaryText.swiftUIColor)
-                    Text(OribarL10n.pick(en: "v1.0.3 · Ready", zh: "折羽 · v1.0.3 · 就绪", language: lang))
+                    Text(OribarL10n.pick(en: "v1.0.4 · Ready", zh: "折羽 · v1.0.4 · 就绪", language: lang))
                         .font(.system(size: 10.5))
                         .foregroundColor(tokens.secondaryText.swiftUIColor)
                 }
@@ -643,7 +643,7 @@ public final class MenuBarController: NSObject, NSPopoverDelegate {
         pop.animates = false
         pop.delegate = self
         pop.appearance = NSAppearance(named: themeManager.tokens.isDark ? .darkAqua : .aqua)
-        pop.contentViewController = NSHostingController(
+        let host = NSHostingController(
             rootView: MenuBarPopoverView(
                 tokens: themeManager.tokens,
                 settings: settingsStore.snapshot,
@@ -653,8 +653,18 @@ public final class MenuBarController: NSObject, NSPopoverDelegate {
                 self?.onAction?(action)
             }
         )
+        pop.contentViewController = host
+        // Size the popover before showing it. Otherwise AppKit places it for its 320×320 default and then grows it
+        // from a fixed bottom edge, which pushes the top of the menu above the screen (BUG-O38).
+        pop.contentSize = host.view.fittingSize
         popover = pop
         pop.show(relativeTo: positioningRect, of: positioningView, preferredEdge: .minY)
+        // AppKit lets the arrow margin overlap the menu bar by a few points; keep the window below it.
+        if let window = host.view.window,
+           let visible = positioningView.window?.screen?.visibleFrame,
+           window.frame.maxY > visible.maxY {
+            window.setFrameOrigin(NSPoint(x: window.frame.minX, y: visible.maxY - window.frame.height))
+        }
         NSApp.activate(ignoringOtherApps: true)
         pop.contentViewController?.view.window?.makeKey()
         installDismissMonitors(for: pop)

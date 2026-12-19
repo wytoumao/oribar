@@ -16,10 +16,23 @@ SWIFT_TEST_CMD=(swift test -c "${SWIFT_TEST_CONFIG}")
 if [[ -n "${SWIFT_TEST_NO_PARALLEL:-}" ]]; then
     SWIFT_TEST_CMD+=(--no-parallel)
 fi
-echo "==> [1/3] Running Swift unit & integration tests (${SWIFT_TEST_CMD[*]})..."
-"${SWIFT_TEST_CMD[@]}"
+ACTIVE_DEV_DIR="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+CLT_FW="/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
+CLT_USRLIB="/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
+if [[ "$ACTIVE_DEV_DIR" == "/Library/Developer/CommandLineTools" && -d "${CLT_FW}/Testing.framework" ]]; then
+    SWIFT_TEST_CMD+=(-Xswiftc -F -Xswiftc "$CLT_FW" -Xlinker -F -Xlinker "$CLT_FW" -Xlinker -rpath -Xlinker "$CLT_FW" -Xlinker -rpath -Xlinker "$CLT_USRLIB")
+fi
+echo "==> [1/4] Running Swift unit & integration tests (${SWIFT_TEST_CMD[*]})..."
+SWIFT_TEST_LOG="$(mktemp /tmp/oribar_verify_static_test.XXXXXX)"
+trap 'rm -f "$SWIFT_TEST_LOG"' EXIT
+# Streams like `2>&1 | tee`; a run that goes silent is sampled, killed and reported instead of hanging the gate.
+python3 "$SCRIPT_DIR/test_watchdog.py" --log "$SWIFT_TEST_LOG" -- "${SWIFT_TEST_CMD[@]}"
+if ! grep -Eq 'Test run with [1-9][0-9]* tests?' "$SWIFT_TEST_LOG"; then
+    echo "FAIL: swift test exited 0 without executing any Swift Testing tests!" >&2
+    exit 1
+fi
 
-echo "==> [2/3] Checking static secret & privacy hygiene guards..."
+echo "==> [2/4] Checking static secret & privacy hygiene guards..."
 # Generic open-source hygiene only: no personal names, emails or brand strings live in this repo.
 # Optional private extras (never committed): gitignored .privacy-denylist.local (one ERE per line)
 # and/or the ORIBAR_EXTRA_DENY_REGEX environment variable.
@@ -69,7 +82,40 @@ if ! python3 -c "$HYGIENE_PY"; then
     exit 1
 fi
 
-echo "==> [3/3] Checking core-change-requires-test guard..."
+echo "==> [3/4] Checking forceShow* overlay popovers are paired with real-event interactive tests..."
+# A `forceShowX` flag lets SelfTestCaptureRunner snapshot a self-drawn `.overlay` popover without clicking it, so
+# its open / outside-click / Esc / hide-show lifecycle is never exercised (BUG-O34). Every such flag that gates an
+# `.overlay` must be named by an `interactive-pair: <View>.<flag>` marker on a test that drives real events.
+FORCE_SHOW_PY='
+import pathlib, re, sys
+
+pairs = []
+for path in sorted(pathlib.Path("Sources/OribarUI").glob("*.swift")):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    owner = None
+    for idx, line in enumerate(lines):
+        decl = re.match(r"\s*(?:public |internal |fileprivate |private )?struct (\w+)", line)
+        if decl:
+            owner = decl.group(1)
+        gate = re.search(r"\bif \w+ \|\| (forceShow\w+)\b", line)
+        if gate and owner and any(".overlay" in prev for prev in lines[max(0, idx - 3):idx]):
+            pairs.append((str(path), idx + 1, owner + "." + gate.group(1)))
+
+tests = "\n".join(p.read_text(encoding="utf-8") for p in sorted(pathlib.Path("Tests").rglob("*.swift")))
+bad = 0
+for path, line, key in pairs:
+    if ("interactive-pair: " + key) not in tests:
+        print("%s:%d: %s gates a self-drawn .overlay popover but no test carries \"interactive-pair: %s\"" % (path, line, key, key))
+        bad = 1
+print("    %d forceShow* overlay popover(s) checked" % len(pairs))
+sys.exit(bad)
+'
+if ! python3 -c "$FORCE_SHOW_PY"; then
+    echo "FAIL: forceShow* overlay popover without a paired real-event interactive test (see BUG-O34)." >&2
+    exit 1
+fi
+
+echo "==> [4/4] Checking core-change-requires-test guard..."
 if [[ -n "${VERIFY_DIFF_BASE:-}" ]]; then
     CHANGED="$(git diff --name-only "${VERIFY_DIFF_BASE}"..HEAD)"
     CORE_CHANGED="$(printf '%s\n' "$CHANGED" | grep -E '^(Sources/|Package\.swift$)' || true)"

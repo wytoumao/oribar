@@ -33,7 +33,7 @@ if [[ -n "$DIFF_BASE" ]]; then
     if [[ -n "$RUNTIME_FILES_CHANGED" ]]; then
         echo "==> [pre-push] Runtime/E2E files changed in push; checking Live E2E proof & QA report stamp..."
         if ! python3 "$REPO_ROOT/scripts/qa_report.py" --check-stamp; then
-            if [[ "${ORIBAR_ENFORCE_LIVE_E2E_GATE:-0}" == "1" ]]; then
+            if [[ "${ORIBAR_ENFORCE_LIVE_E2E_GATE:-1}" == "1" ]]; then
                 echo "BLOCKED: Run unlocked './scripts/verify_all.sh' (which writes qa-reports/ & .live-e2e.passed) before pushing runtime changes." >&2
                 exit 1
             else

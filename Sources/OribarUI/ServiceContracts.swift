@@ -1300,6 +1300,9 @@ public final class LauncherViewModel: ObservableObject {
     public private(set) var pendingConfirmationPresentedAt: Date?
     public static let minimumConfirmationInterval: TimeInterval = 0.4
     @Published public var usageMilestone: Int = 0
+    /// Search-filter popover (a self-drawn `.overlay`): owned here, not in view `@State`, so the panel controller can
+    /// close it on Esc before closing the Launcher and reset it on hide (BUG-O34).
+    @Published public var isFilterPopoverVisible: Bool = false
 
     public var searchService: LauncherSearchServicing
     public var windowManagementService: WindowManagementServicing?
@@ -1313,6 +1316,8 @@ public final class LauncherViewModel: ObservableObject {
     private var searchGeneration: UInt64 = 0
     private var lastCompletedQuery: String = ""
     private var queryCancellable: AnyCancellable?
+    private var lastRowClickIndex: Int?
+    private var lastRowClickAt: TimeInterval = 0
 
     public init(
         searchService: LauncherSearchServicing = DefaultLauncherSearchService(),
@@ -1518,6 +1523,23 @@ public final class LauncherViewModel: ObservableObject {
         historyCursor = -1
     }
 
+    /// Pointer click on a result row: selects it at once; a second click on the same row within the system
+    /// double-click interval runs its primary action exactly once (BUG-O36). A stacked
+    /// `.onTapGesture(count: 2)` + `.onTapGesture` held every single click back until the double-click timeout.
+    public func handleRowClick(at index: Int, timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard items.indices.contains(index) else { return }
+        let isDoubleClick = lastRowClickIndex == index && (timestamp - lastRowClickAt) <= NSEvent.doubleClickInterval
+        selectedItemIndex = index
+        if isDoubleClick {
+            lastRowClickIndex = nil
+            lastRowClickAt = 0
+            executeSelectedAction()
+        } else {
+            lastRowClickIndex = index
+            lastRowClickAt = timestamp
+        }
+    }
+
     public func executeSelectedAction(at dockIndex: Int? = nil) {
         if isSearching && lastCompletedQuery != queryText {
             let targetQuery = queryText
@@ -1666,6 +1688,9 @@ public final class ClipboardViewModel: ObservableObject {
     @Published public var hasExplicitSelectionInSession: Bool = false
     /// Non-nil while a "Clear Unpinned" confirmation is pending (number of rows that would be deleted).
     @Published public var pendingClearUnpinnedCount: Int?
+    /// Card-view type filter menu (a self-drawn `.overlay`): owned here so the window controller can close it on Esc
+    /// before closing the clipboard and reset it on hide (BUG-O34).
+    @Published public var isCardFilterMenuVisible: Bool = false
 
     public var service: ClipboardServicing?
     public var onDismiss: (() -> Void)?
@@ -2011,6 +2036,9 @@ public final class SnippetsViewModel: ObservableObject {
     @Published public var validationErrorMessage: String?
     @Published public var isPinned: Bool = false
     @Published public var isPresentingFilePanel: Bool = false
+    /// Dynamic-placeholder menu (a self-drawn `.overlay`): owned here so the window controller can close it on Esc
+    /// before closing the Snippets Manager and reset it on hide (BUG-O34).
+    @Published public var isPlaceholderMenuVisible: Bool = false
 
     public var service: SnippetServicing?
     public var onInspectOrisnp: ((URL) throws -> (groups: Int, snippets: Int, scriptCount: Int))?

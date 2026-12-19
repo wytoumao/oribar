@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import SwiftUI
 
@@ -92,7 +93,30 @@ public enum SelfTestImageRenderer {
         renderer.colorMode = .nonLinear
         renderer.proposedSize = ProposedViewSize(pointSize)
 
-        guard let cgImage = renderer.cgImage else {
+        let pixelW = max(1, Int((pointSize.width * scale).rounded()))
+        let pixelH = max(1, Int((pointSize.height * scale).rounded()))
+        let renderedImage: CGImage?
+        if let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+           let ctx = CGContext(
+               data: nil,
+               width: pixelW,
+               height: pixelH,
+               bitsPerComponent: 8,
+               bytesPerRow: pixelW * 4,
+               space: colorSpace,
+               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+           )
+        {
+            ctx.scaleBy(x: scale, y: scale)
+            renderer.render(rasterizationScale: scale) { _, draw in
+                draw(ctx)
+            }
+            renderedImage = ctx.makeImage()
+        } else {
+            renderedImage = renderer.cgImage
+        }
+
+        guard let cgImage = renderedImage else {
             // Fallback through NSHostingView if SwiftUI view includes AppKit wrappers
             let hosting = NSHostingView(rootView: sizedView)
             hosting.frame = CGRect(origin: .zero, size: pointSize)

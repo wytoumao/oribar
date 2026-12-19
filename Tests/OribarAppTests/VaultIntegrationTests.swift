@@ -68,7 +68,8 @@ extension OribarAppIntegrationTests {
         // Search title directly while LOCKED -> title MUST be visible, secret NEVER in preview!
         let ctx = container.searchModule.aggregator.makeSearchContext()
         let results = await container.searchAdapter.search(query: SearchQuery(rawText: "acme"), context: ctx)
-        let matched = try #require(results.first(where: { $0.category == .vault && $0.title == "Acme Cloud 内部测试账号" }))
+        let matchedCandidate: SearchItem? = results.first { $0.category == .vault && $0.title == "Acme Cloud 内部测试账号" }
+        let matched = try #require(matchedCandidate)
 
         if case .metadata(_, _, _, let rows) = matched.preview {
             let combinedPreview = rows.map { "\($0.label):\($0.value)" }.joined(separator: " ")

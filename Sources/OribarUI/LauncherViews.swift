@@ -16,8 +16,10 @@ public struct LauncherRootView: View {
     public var forceShowFilterPopover: Bool
     public var inlinePanelOverride: LauncherInlinePanelKind?
 
-    @UIState private var showFilterPopover = false
     @FocusState private var isSearchFocused: Bool
+
+    /// Open state lives in the view model so the panel controller can close it on Esc / hide (BUG-O34).
+    private var showFilterPopover: Bool { viewModel.isFilterPopoverVisible }
 
     public enum LauncherInlinePanelKind: Sendable {
         case terminal
@@ -190,15 +192,18 @@ public struct LauncherRootView: View {
         }
         .overlay(alignment: .topTrailing) {
             if showFilterPopover || forceShowFilterPopover {
-                FilterPrefixPopoverView(
-                    tokens: tokens,
-                    language: lang,
-                    onPickPrefix: { prefix in
-                        showFilterPopover = false
-                        viewModel.applyFilterPrefix(prefix)
-                    }
-                )
-                .offset(x: -14, y: LauncherGeometry.searchBarHeight - 2)
+                ZStack(alignment: .topTrailing) {
+                    OverlayPopoverDismissBackdrop { viewModel.isFilterPopoverVisible = false }
+                    FilterPrefixPopoverView(
+                        tokens: tokens,
+                        language: lang,
+                        onPickPrefix: { prefix in
+                            viewModel.isFilterPopoverVisible = false
+                            viewModel.applyFilterPrefix(prefix)
+                        }
+                    )
+                    .offset(x: -14, y: LauncherGeometry.searchBarHeight - 2)
+                }
                 .zIndex(20)
             }
         }
@@ -222,6 +227,12 @@ public struct LauncherRootView: View {
 
     private var searchBar: some View {
         HStack(spacing: 10) {
+            WindowDragGrip(
+                color: tokens.secondaryText.swiftUIColor,
+                tooltip: OribarL10n.pick(en: "Drag to move", zh: "拖动以移动窗口", language: lang)
+            )
+            .padding(.trailing, -2)
+
             if viewModel.searchMode != .hybrid {
                 SearchModeSegmentedPill(
                     mode: Binding(
@@ -282,7 +293,7 @@ public struct LauncherRootView: View {
                     tokens: tokens,
                     tooltip: OribarL10n.pick(en: "Search Filters (', ,, ~, /)", zh: "搜索筛选 (', ,, ~, /)", language: lang)
                 ) {
-                    showFilterPopover.toggle()
+                    viewModel.isFilterPopoverVisible.toggle()
                 }
 
                 if !snap.hideUsageMedal {
@@ -314,9 +325,12 @@ public struct LauncherRootView: View {
                 }
             }
         }
-        .padding(.leading, 16)
+        .padding(.leading, 10)
         .padding(.trailing, 14)
         .frame(height: LauncherGeometry.searchBarHeight)
+        // Header chrome (leading edge, grip, gaps between controls) drags the floating Launcher; the text field and
+        // buttons sit above it and keep their own clicks and text editing (BUG-O35).
+        .background { if !isOffscreenSnapshot { WindowDragRegion() } }
         .background(tokens.searchBarBackground.swiftUIColor.opacity(tokens.style == .glass ? 0.30 : 0.85))
     }
 
@@ -391,18 +405,15 @@ public struct LauncherRootView: View {
                         language: lang
                     )
                     .id(entry.item.id)
-                    .onTapGesture(count: 2) {
-                        viewModel.selectedItemIndex = entry.globalIndex
-                        viewModel.executeSelectedAction()
-                    }
+                    // One single-tap handler: selection is immediate, a second click within the double-click
+                    // interval executes (BUG-O36; a stacked count-2 tap held every single click back).
                     .onTapGesture {
-                        viewModel.selectedItemIndex = entry.globalIndex
+                        viewModel.handleRowClick(at: entry.globalIndex)
                     }
+                    // The Launcher is the drag source: it stays on screen for the whole drag session. Hiding it at
+                    // drag start orphaned the drag image and dropped onto whatever was behind (BUG-O36).
                     .onDrag {
                         if let path = entry.item.filePath {
-                            DispatchQueue.main.async {
-                                if !viewModel.isPinned { viewModel.onDismiss?() }
-                            }
                             return NSItemProvider(object: URL(fileURLWithPath: path) as NSURL)
                         }
                         return NSItemProvider(object: entry.item.title as NSString)
@@ -1379,6 +1390,7 @@ public final class LauncherPanelController {
         if settingsStore.snapshot.forceEnglishInput {
             switchToASCIKeyboardSource()
         }
+        viewModel.isFilterPopoverVisible = false
 
         let targetFrame = computeLaunchFrame()
         let p: OribarFloatingPanel
@@ -1387,6 +1399,16 @@ public final class LauncherPanelController {
             p.setFrame(targetFrame, display: true)
         } else {
             p = OribarFloatingPanel(contentRect: targetFrame, level: .popUpMenu)
+            // Moved only through the header `WindowDragRegion` (BUG-O35): whole-background dragging delays row clicks.
+            p.isMovableByWindowBackground = false
+            p.onUserDragEnded = { [weak self, weak p] in
+                guard let self, let p else { return }
+                self.rememberedFrame = p.frame
+                // Dragging the header must leave typing in the search field.
+                if !(p.firstResponder is NSTextView) {
+                    p.focusFirstEditableTextField(retryAsync: false)
+                }
+            }
             p.onResignKeyCallback = { [weak self] in
                 guard let self else { return }
                 if !self.viewModel.isPinned {
@@ -1420,6 +1442,8 @@ public final class LauncherPanelController {
 
     public func hide() {
         lastDismissedAt = Date()
+        panel?.cancelUserDrag()
+        viewModel.isFilterPopoverVisible = false
         viewModel.isPinned = false
         viewModel.pendingConfirmationItem = nil
         viewModel.pendingConfirmationActionIndex = nil
@@ -1434,7 +1458,15 @@ public final class LauncherPanelController {
         let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         switch settingsStore.snapshot.windowPosition {
         case .rememberLast:
-            if let rememberedFrame { return rememberedFrame }
+            if let rememberedFrame {
+                // A header drag may leave the panel partly off screen (or on a since-disconnected display).
+                let origin = ClipboardGeometry.clampedOrigin(
+                    rememberedFrame.origin,
+                    size: rememberedFrame.size,
+                    in: NSScreen.screens.map(\.visibleFrame)
+                )
+                return CGRect(origin: origin, size: rememberedFrame.size)
+            }
             fallthrough
         case .centered:
             let x = visible.minX + (visible.width - size.width) / 2.0
@@ -1475,6 +1507,9 @@ public final class LauncherPanelController {
             if viewModel.pendingConfirmationItem != nil {
                 viewModel.pendingConfirmationItem = nil
                 viewModel.pendingConfirmationActionIndex = nil
+            } else if viewModel.isFilterPopoverVisible {
+                // First Esc closes only the filter popover; the next one closes the Launcher (BUG-O34).
+                viewModel.isFilterPopoverVisible = false
             } else {
                 hide()
             }

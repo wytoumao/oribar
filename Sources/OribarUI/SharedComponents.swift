@@ -2021,6 +2021,51 @@ final class WindowDragRegionView: NSView {
     }
 }
 
+/// Transparent, hit-testable full-window layer that sits behind a self-drawn `.overlay` popover (inside the same
+/// overlay, under the popover content): a mouse-down anywhere outside the popover closes it, like a transient
+/// `NSPopover`, instead of leaving it open over the window (BUG-O34). Clicks on the popover itself still reach its
+/// buttons. AppKit-backed on purpose: a SwiftUI tap layer reports `mouseDownCanMoveWindow == true`, so in a panel
+/// that is movable by its background the click became a window drag and never dismissed anything, and it also
+/// needs first-mouse to work in a floating panel that is not key.
+struct OverlayPopoverDismissBackdrop: View {
+    @Environment(\.oribarIsOffscreenSnapshot) private var isOffscreenSnapshot
+    let onDismiss: () -> Void
+
+    var body: some View {
+        if isOffscreenSnapshot {
+            Color.clear // Offscreen renders cannot draw AppKit views; nothing to click there anyway.
+        } else {
+            OverlayPopoverDismissRegion(onDismiss: onDismiss)
+        }
+    }
+}
+
+private struct OverlayPopoverDismissRegion: NSViewRepresentable {
+    let onDismiss: () -> Void
+
+    func makeNSView(context: Context) -> OverlayPopoverDismissRegionView {
+        let view = OverlayPopoverDismissRegionView()
+        view.onDismiss = onDismiss
+        return view
+    }
+
+    func updateNSView(_ nsView: OverlayPopoverDismissRegionView, context: Context) {
+        nsView.onDismiss = onDismiss
+    }
+}
+
+final class OverlayPopoverDismissRegionView: NSView {
+    var onDismiss: (() -> Void)?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func mouseDown(with event: NSEvent) { onDismiss?() }
+    override func rightMouseDown(with event: NSEvent) { onDismiss?() }
+    override func otherMouseDown(with event: NSEvent) { onDismiss?() }
+}
+
 /// Subtle 2×3 dot grip that advertises a `WindowDragRegion` to the user.
 /// Drawn with plain shapes: an SF Symbol name that does not exist renders nothing (that shipped invisibly once).
 struct WindowDragGrip: View {
@@ -2093,7 +2138,9 @@ public class OribarFloatingPanel: NSPanel {
     public var dragGuidesEnabled: Bool = SettingsStore.shared.snapshot.showDragGuides
 
     private lazy var guidesOverlay = AlignmentDragGuidesOverlay()
-    private var isSnapping = false
+    /// Frame at the last mouse-down: a background window move is a change of origin since then.
+    private var frameAtMouseDown: CGRect?
+    private var isMovingByBackground = false
 
     public init(contentRect: CGRect, level: NSWindow.Level = .popUpMenu) {
         super.init(
@@ -2287,7 +2334,27 @@ public class OribarFloatingPanel: NSPanel {
             onCancelOperation()
             return
         }
+        if event.type == .leftMouseDown {
+            frameAtMouseDown = frame
+            isMovingByBackground = false
+        }
         super.sendEvent(event)
+        if event.type == .leftMouseUp {
+            // The view under the pointer may consume the mouse-up, so `mouseUp(with:)` alone is not enough.
+            guidesOverlay.hide()
+        }
+    }
+
+    public override func orderOut(_ sender: Any?) {
+        guidesOverlay.hide()
+        super.orderOut(sender)
+    }
+
+    /// Call only while the panel itself is being moved: shows the guides and snaps the panel when it is near one.
+    private func updateAlignmentGuides() {
+        guard dragGuidesEnabled,
+              let snapped = guidesOverlay.update(panelFrame: frame, on: screen ?? NSScreen.main) else { return }
+        setFrameOrigin(snapped.origin)
     }
 
     // MARK: User drag (driven by `WindowDragRegion`)
@@ -2303,29 +2370,54 @@ public class OribarFloatingPanel: NSPanel {
     public var onCancelledDragReleased: (() -> Void)?
     private var dragCancelledWhileHeld = false
     private var userDragGrabPoint: NSPoint?
+    /// Latest drag target not yet applied. Drag steps are coalesced into one move per main-queue turn (and flushed on
+    /// release), so every step in a burst is measured against the same frame and the panel never overshoots.
+    private var pendingUserDragOrigin: CGPoint?
+    private var userDragFlushScheduled = false
 
     public var isUserDragging: Bool { userDragGrabPoint != nil }
 
     /// `locationInWindow` is the mouse-down point in this panel's window coordinates.
     public func beginUserDrag(atWindowPoint point: NSPoint) {
         userDragGrabPoint = point
+        pendingUserDragOrigin = nil
         onUserDragBegan?()
     }
 
     /// Moves the panel by the distance between the grab point and the current mouse position.
+    ///
+    /// `point` is relative to the frame the panel has while the event is handled. Several drag events can be handled
+    /// before the window server applies a move; each is measured against the same, not-yet-moved frame and the panel
+    /// takes the latest target once per main-queue turn (`flushPendingUserDrag`), so it follows the pointer exactly
+    /// instead of adding the steps of a burst on top of each other (BUG-O35).
     public func continueUserDrag(toWindowPoint point: NSPoint) {
         guard let grab = userDragGrabPoint, isVisible else { return }
         var origin = frame.origin
         origin.x += point.x - grab.x
         origin.y += point.y - grab.y
-        guard origin != frame.origin else { return }
+        pendingUserDragOrigin = origin
+        guard !userDragFlushScheduled else { return }
+        userDragFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.flushPendingUserDrag()
+        }
+    }
+
+    private func flushPendingUserDrag() {
+        userDragFlushScheduled = false
+        guard let origin = pendingUserDragOrigin else { return }
+        pendingUserDragOrigin = nil
+        guard userDragGrabPoint != nil, isVisible, origin != frame.origin else { return }
         setFrameOrigin(origin)
-        onUserDragMoved?(origin)
+        updateAlignmentGuides()
+        onUserDragMoved?(frame.origin)
     }
 
     public func endUserDrag() {
         guard userDragGrabPoint != nil else { return }
+        flushPendingUserDrag()
         userDragGrabPoint = nil
+        guidesOverlay.hide()
         onUserDragEnded?()
     }
 
@@ -2334,6 +2426,8 @@ public class OribarFloatingPanel: NSPanel {
     public func cancelUserDrag() {
         let wasDragging = userDragGrabPoint != nil
         userDragGrabPoint = nil
+        pendingUserDragOrigin = nil
+        guidesOverlay.hide()
         guard wasDragging, !dragCancelledWhileHeld else { return }
         dragCancelledWhileHeld = true
         // An ordered-out window may never see the mouse-up (and AppKit may re-show it when it arrives), so poll the
@@ -2357,12 +2451,11 @@ public class OribarFloatingPanel: NSPanel {
 
     public override func mouseDragged(with event: NSEvent) {
         super.mouseDragged(with: event)
-        guard dragGuidesEnabled, !isSnapping else { return }
-        if let snapped = guidesOverlay.update(panelFrame: frame, on: screen ?? NSScreen.main) {
-            isSnapping = true
-            setFrameOrigin(snapped.origin)
-            isSnapping = false
-        }
+        // Drags that only pass through the window (a file row, a text selection) are not window moves (BUG-O37).
+        // `WindowDragRegion` moves report through `flushPendingUserDrag`; this is the background-drag path.
+        guard isMovableByWindowBackground, let start = frameAtMouseDown, frame.size == start.size else { return }
+        if frame.origin != start.origin { isMovingByBackground = true }
+        if isMovingByBackground { updateAlignmentGuides() }
     }
 
     public override func mouseUp(with event: NSEvent) {

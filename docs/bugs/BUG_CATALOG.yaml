@@ -7,6 +7,8 @@ test_watch_globs:
   - scripts/run_live_e2e*
   - scripts/qa_report.py
   - scripts/verify_all.sh
+  - scripts/system_dialogs.swift
+  - scripts/test_watchdog.py
   - .github/workflows/
 
 bugs:
@@ -292,3 +294,58 @@ bugs:
     expected_failure_pattern: "BUG-O33"
     user_input: "Drag the clipboard stack to the right edge of the screen, open the preview, then enable sequential paste"
     expected_output: "The sequential panel is placed beside the list+preview group and never overlaps the list"
+
+  - id: BUG-O34
+    title: "Self-drawn .overlay popovers (Launcher filter, Clipboard card filter, Snippets placeholder menu) ignore outside clicks, Esc closes the whole window instead of the popover, and hide/show leaves them open"
+    buggy_commit: e9ba364adaf3be3a7c3436338f0580cbbec79c97
+    fix_commit: c1e3eb3
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh transientOverlayPopover"
+    expected_failure_pattern: "BUG-O34"
+    user_input: "Open Launcher (or Clipboard Card View / Snippets Manager), click the filter (placeholder) button, then click elsewhere in the window; reopen it and press Esc; reopen it, hide the window and show it again"
+    expected_output: "An outside click closes only the popover; the first Esc closes only the popover and the window stays open; a hidden-then-reshown window never comes back with the popover still open"
+
+  - id: BUG-O35
+    title: "Launcher search header has no drag region: the floating Launcher window cannot be moved by its header"
+    buggy_commit: e9ba364adaf3be3a7c3436338f0580cbbec79c97
+    fix_commit: c1e3eb3
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh launcherHeaderDrag"
+    expected_failure_pattern: "BUG-O35"
+    user_input: "Open Launcher, press the mouse on the empty leading edge / grip of the search header and drag it (+80, -40)"
+    expected_output: "The Launcher panel follows the pointer by the same offset; the search field keeps focus and typing still lands in the query"
+
+  - id: BUG-O36
+    title: "Launcher rows: dragging a file row hides the Launcher at drag start (orphaned drag image, drop lands behind) and the double-tap gesture delays single-click selection"
+    buggy_commit: e9ba364adaf3be3a7c3436338f0580cbbec79c97
+    fix_commit: c1e3eb3
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh launcherRowPointer"
+    expected_failure_pattern: 'BUG-O36: starting a row drag dismissed the Launcher \(onDismiss called [0-9]+x before mouse-up\)'
+    user_input: "Open Launcher with several file results; single-click the second row; press on a file row and drag it a short distance downward, then press Esc"
+    expected_output: "Row 2 is selected at once (no double-click timeout wait); the Launcher stays visible for the whole drag and closes cleanly on Esc with no ghost windows"
+
+  - id: BUG-O37
+    title: "Alignment guides appear for any drag inside a floating panel (file row, selection) and never for header-drag window moves"
+    buggy_commit: e9ba364adaf3be3a7c3436338f0580cbbec79c97
+    fix_commit: c1e3eb3
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh alignmentGuides"
+    expected_failure_pattern: "BUG-O37: dragging a file row put [0-9]+ full-screen alignment guide window"
+    user_input: "Open Launcher (centered); press on a file row or an empty part of the list and drag; then drag the header so the window passes near the screen center"
+    expected_output: "No guide for drags that leave the window where it is; a guide (with snap) only while the window itself is moved near center, gone on release"
+
+  - id: BUG-O38
+    title: "Menu-bar menu opens with its top cut off above the screen (popover placed for AppKit's 320x320 default, then grown upward)"
+    buggy_commit: e9ba364adaf3be3a7c3436338f0580cbbec79c97
+    fix_commit: 5697daa
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh menuBarPopoverOpensFullyOnScreen"
+    expected_failure_pattern: "BUG-O38: menu-bar popover leaves the screen's visible frame by top=1[0-9]{2}pt"
+    user_input: "Click the Oribar icon in the menu bar; close the menu and click it again"
+    expected_output: "Both times the whole menu window is inside the screen's visible frame, below the menu bar"

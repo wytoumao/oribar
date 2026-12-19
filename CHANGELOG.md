@@ -4,6 +4,15 @@ All notable changes to **Oribar（折羽）** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-19
+
+### Fixed
+- **Filter popovers close properly.** The Launcher filter, the Clipboard card-view filter and the Snippets placeholder menu now close when you click outside them, Esc closes only the popover (not the whole window), and hiding the window no longer leaves them open the next time it appears.
+- **The Launcher can now be moved by its search bar.** Dragging the empty leading edge of the search bar moves the window, and typing right after the drag still goes into the search field.
+- **Dragging a file result no longer closes the Launcher or leaves a stray line on screen.** The Launcher stays visible while you drag a file row, the dragged row image no longer gets stuck mid-screen, and a single click selects a row at once instead of waiting for a possible double-click.
+- **Alignment guides only appear while a panel itself is moving.** Dragging a file out of a panel no longer draws full-screen guide lines.
+- **The menu bar menu stays fully on screen.** It is now sized before it opens, so its top edge is no longer pushed above the screen.
+
 ## [1.0.3] - 2026-12-17
 
 ### Fixed

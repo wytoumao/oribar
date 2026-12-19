@@ -840,7 +840,9 @@ public struct ClipboardCardStripView: View {
     public var forceShowFilterMenu: Bool
 
     @Environment(\.oribarIsOffscreenSnapshot) private var isOffscreenSnapshot
-    @UIState private var showFilterMenu = false
+
+    /// Open state lives in the view model so the window controller can close it on Esc / hide (BUG-O34).
+    private var showFilterMenu: Bool { viewModel.isCardFilterMenuVisible }
 
     public init(
         viewModel: ClipboardViewModel,
@@ -879,7 +881,7 @@ public struct ClipboardCardStripView: View {
                     isActive: viewModel.selectedKind != .all || showFilterMenu || forceShowFilterMenu,
                     tokens: tokens
                 ) {
-                    showFilterMenu.toggle()
+                    viewModel.isCardFilterMenuVisible.toggle()
                 }
                 HeaderCircleIconButton(systemName: "gearshape", tokens: tokens) {
                     viewModel.onOpenSettings?()
@@ -911,11 +913,14 @@ public struct ClipboardCardStripView: View {
         .oribarSurface(tokens: tokens, cornerRadius: tokens.style == .glass ? 18 : 14)
         .overlay(alignment: .topTrailing) {
             if showFilterMenu || forceShowFilterMenu {
-                ClipboardTypeFilterMenu(viewModel: viewModel, tokens: tokens, language: language) {
-                    showFilterMenu = false
+                ZStack(alignment: .topTrailing) {
+                    OverlayPopoverDismissBackdrop { viewModel.isCardFilterMenuVisible = false }
+                    ClipboardTypeFilterMenu(viewModel: viewModel, tokens: tokens, language: language) {
+                        viewModel.isCardFilterMenuVisible = false
+                    }
+                    .shadow(color: Color.black.opacity(0.22), radius: 12, x: 0, y: 6)
+                    .offset(x: -44, y: 38)
                 }
-                .shadow(color: Color.black.opacity(0.22), radius: 12, x: 0, y: 6)
-                .offset(x: -44, y: 38)
             }
         }
     }
@@ -1648,7 +1653,13 @@ public final class ClipboardWindowController {
                 self?.handlePanelResignKey()
             }
             panel.onCancelOperation = { [weak self] in
-                self?.hideAll(restorePreviousApp: true)
+                guard let self else { return }
+                // First Esc closes only the card filter menu; the next one closes the clipboard (BUG-O34).
+                if self.viewModel.isCardFilterMenuVisible {
+                    self.viewModel.isCardFilterMenuVisible = false
+                } else {
+                    self.hideAll(restorePreviousApp: true)
+                }
             }
             installStackDragHandlers(on: panel)
             syncAuxiliaryPanels()
@@ -1742,6 +1753,7 @@ public final class ClipboardWindowController {
 
     public func hideAll(restorePreviousApp: Bool = false) {
         removeKeyMonitor()
+        viewModel.isCardFilterMenuVisible = false
         // Hidden mid-drag (Esc / hotkey): drop the drag so a late mouse-up cannot re-show preview / sequential panels.
         stackHiddenByUser = true
         stackDragStartOrigins = [:]
@@ -2041,6 +2053,9 @@ public final class ClipboardWindowController {
         if event.keyCode == 53 || (mods == .command && chars == "w") {
             if viewModel.editingItem != nil {
                 viewModel.editingItem = nil
+            } else if viewModel.isCardFilterMenuVisible {
+                // First Esc closes only the card filter menu; the next one closes the clipboard (BUG-O34).
+                viewModel.isCardFilterMenuVisible = false
             } else if viewModel.isPreviewPopoverVisible {
                 viewModel.isPreviewPopoverVisible = false
             } else {
@@ -2185,8 +2200,10 @@ public struct SnippetsManagerView: View {
     public var forceShowPlaceholderMenu: Bool
     public var onClose: (() -> Void)?
 
-    @UIState private var showPlaceholderPopover = false
     @UIState private var previewOutput: String?
+
+    /// Open state lives in the view model so the window controller can close it on Esc / hide (BUG-O34).
+    private var showPlaceholderPopover: Bool { viewModel.isPlaceholderMenuVisible }
 
     public init(
         viewModel: SnippetsViewModel,
@@ -2245,11 +2262,14 @@ public struct SnippetsManagerView: View {
         .oribarSurface(tokens: tokens)
         .overlay(alignment: .topTrailing) {
             if showPlaceholderPopover || forceShowPlaceholderMenu {
-                SnippetPlaceholderMenuPopover(tokens: tokens, language: language) { token in
-                    showPlaceholderPopover = false
-                    viewModel.insertDynamicToken(token)
+                ZStack(alignment: .topTrailing) {
+                    OverlayPopoverDismissBackdrop { viewModel.isPlaceholderMenuVisible = false }
+                    SnippetPlaceholderMenuPopover(tokens: tokens, language: language) { token in
+                        viewModel.isPlaceholderMenuVisible = false
+                        viewModel.insertDynamicToken(token)
+                    }
+                    .offset(x: -18, y: 124)
                 }
-                .offset(x: -18, y: 124)
                 .zIndex(15)
             }
         }
@@ -2535,7 +2555,7 @@ public struct SnippetsManagerView: View {
                     Spacer()
 
                     Button {
-                        showPlaceholderPopover.toggle()
+                        viewModel.isPlaceholderMenuVisible.toggle()
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 18))
@@ -2827,6 +2847,7 @@ public final class SnippetsWindowController {
     }
 
     public func show() {
+        viewModel.isPlaceholderMenuVisible = false
         viewModel.reload()
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -2839,6 +2860,9 @@ public final class SnippetsWindowController {
             guard let self else { return }
             if self.viewModel.activePlaceholderPromptSnippet != nil {
                 self.viewModel.cancelPlaceholderPrompt()
+            } else if self.viewModel.isPlaceholderMenuVisible {
+                // First Esc closes only the placeholder menu; the next one closes the Snippets Manager (BUG-O34).
+                self.viewModel.isPlaceholderMenuVisible = false
             } else {
                 self.hide()
             }
@@ -2865,6 +2889,7 @@ public final class SnippetsWindowController {
     }
 
     public func hide() {
+        viewModel.isPlaceholderMenuVisible = false
         panel?.orderOut(nil)
     }
 }

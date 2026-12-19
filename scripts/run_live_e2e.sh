@@ -181,9 +181,24 @@ emit_qa_report() {
     local extra_step_status="${6:-}"
     local extra_step_detail="${7:-}"
 
+    # On a failure, say which system dialogs were on screen; the status stays FAIL. The driver records them at the
+    # moment its step failed, other failure paths are checked here.
+    local dialogs=""
+    if [[ "$status" == "FAIL" ]]; then
+        if [[ -f "$TMP_DIR/dialogs_at_failure.txt" ]]; then
+            dialogs="$(cat "$TMP_DIR/dialogs_at_failure.txt")"
+        elif [[ -x "$TMP_DIR/system_dialogs" ]]; then
+            local dialog_rc=0
+            dialogs="$("$TMP_DIR/system_dialogs" 2>&1)" || dialog_rc=$?
+            [[ "$dialog_rc" -eq 0 ]] && dialogs="(未检测到系统弹窗)"
+        else
+            dialogs="(弹窗检测器未就绪)"
+        fi
+    fi
+
     finalize_perf_telemetry
 
-    python3 - "$TMP_DIR/driver_result.json" "$TMP_DIR/report_payload.json" "$RUN_DIR" "$status" "$err_summary" "$blocked_reason" "$T_START" "$extra_step_name" "$extra_step_status" "$extra_step_detail" "$RUN_DIR/perf_summary.json" <<'PY'
+    python3 - "$TMP_DIR/driver_result.json" "$TMP_DIR/report_payload.json" "$RUN_DIR" "$status" "$err_summary" "$blocked_reason" "$T_START" "$extra_step_name" "$extra_step_status" "$extra_step_detail" "$RUN_DIR/perf_summary.json" "$dialogs" <<'PY'
 import json
 import sys
 import time
@@ -200,6 +215,7 @@ extra_name = sys.argv[8]
 extra_status = sys.argv[9]
 extra_detail = sys.argv[10]
 perf_path = Path(sys.argv[11])
+dialogs = sys.argv[12]
 
 steps = []
 shots = []
@@ -219,6 +235,13 @@ if extra_name:
         "detail": extra_detail,
         "screenshot": "",
     })
+
+if dialogs:
+    dialog_note = f"失败时刻屏幕上的系统弹窗: {dialogs}"
+    err_summary = f"{err_summary}\n{dialog_note}"
+    for step in steps:
+        if step.get("status") == "FAIL":
+            step["detail"] = f"{step.get('detail', '')}；{dialog_note}"
 
 perf_summary = None
 if perf_path.is_file():
@@ -276,6 +299,9 @@ cleanup() {
     rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
+
+# Compiled up front so a failing step can name the on-screen system dialogs immediately.
+swiftc -O "$SCRIPT_DIR/system_dialogs.swift" -o "$TMP_DIR/system_dialogs"
 
 echo "==> Snapshot user config & preferences baseline..."
 H_CONFIG_BEFORE="$(hash_or_missing "$CONFIG_FILE")"
@@ -418,11 +444,16 @@ func captureScreen(_ filename: String, caption: String) -> String {
     } catch {
         return ""
     }
+    var captured = ""
     if p.terminationStatus == 0 && FileManager.default.fileExists(atPath: outPath) {
         recordedShots.append(ShotRecord(file: filename, caption: caption))
-        return filename
+        captured = filename
     }
-    return ""
+    // Checked after the capture, so a failing run keeps a screenshot of the off-screen state.
+    if filename != "99_failure_state.png" {
+        assertOribarWindowsOnScreen(filename)
+    }
+    return captured
 }
 
 func axVal(_ elem: AXUIElement, _ attr: String) -> CFTypeRef? {
@@ -490,6 +521,38 @@ func onscreenWindows(forOwnerPID targetPID: Int32) -> [[String: Any]] {
     return list.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == targetPID }
 }
 
+var onScreenChecks = 0
+var onScreenWindowsChecked = 0
+
+/// Every Oribar window on screen right now must lie fully inside one screen's visible frame (BUG-O38: the menu-bar
+/// menu had its top cut off above the screen while only its height was checked). Two windows the system draws under
+/// our PID cover the menu bar by design and must lie inside the screen frame instead: the menu-bar status item (where
+/// the OS lists it as ours) and the drag-image window, which AppKit sizes to the whole screen during any drag.
+func assertOribarWindowsOnScreen(_ context: String) {
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+    func topLeft(_ r: CGRect) -> CGRect {
+        CGRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
+    }
+    let screens = NSScreen.screens.map { (frame: topLeft($0.frame), visible: topLeft($0.visibleFrame)) }
+    onScreenChecks += 1
+    for window in onscreenWindows(forOwnerPID: pid) {
+        let layer = (window[kCGWindowLayer as String] as? Int) ?? 0
+        guard let dict = window[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: dict) else {
+            fail("On-screen check (\(context)): unreadable bounds for an Oribar window: \(window)")
+        }
+        onScreenWindowsChecked += 1
+        let inside = screens.contains { screen in
+            let isStatusItem = layer == 25 && bounds.height <= 44 && bounds.maxY <= screen.visible.minY
+            let isSystemDragWindow = layer == Int(CGWindowLevelForKey(.draggingWindow))
+            return (isStatusItem || isSystemDragWindow ? screen.frame : screen.visible).contains(bounds)
+        }
+        if !inside {
+            fail("BUG-O38 on-screen check (\(context)): Oribar window layer=\(layer) frame=\(bounds) is not fully inside a visible frame \(screens.map(\.visible))")
+        }
+    }
+}
+
 func waitUntil(_ timeout: TimeInterval, pollInterval: TimeInterval = 0.03, _ cond: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
@@ -540,6 +603,55 @@ func sendUnicode(_ text: String, delayUs: useconds_t) {
     }
 }
 
+/// Real pointer drag: leftMouseDown at `from`, `steps` leftMouseDragged events along a straight line, then
+/// leftMouseUp at `to` (unless `release` is false: the caller then checks state mid-drag and calls `releaseMouse`).
+func dragPath(from: CGPoint, to: CGPoint, steps: Int = 12, stepDelay: TimeInterval = 0.016, release: Bool = true) {
+    guard let move = CGEvent(mouseEventSource: evSource, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: .left),
+          let down = CGEvent(mouseEventSource: evSource, mouseType: .leftMouseDown, mouseCursorPosition: from, mouseButton: .left) else {
+        return
+    }
+    move.flags = []
+    down.flags = []
+    move.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.04)
+    down.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.06)
+    let n = max(1, steps)
+    for i in 1...n {
+        let t = CGFloat(i) / CGFloat(n)
+        let pt = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+        if let drag = CGEvent(mouseEventSource: evSource, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left) {
+            drag.flags = []
+            drag.post(tap: .cghidEventTap)
+        }
+        Thread.sleep(forTimeInterval: stepDelay)
+    }
+    if release {
+        releaseMouse(at: to)
+    }
+}
+
+func releaseMouse(at pt: CGPoint) {
+    guard let up = CGEvent(mouseEventSource: evSource, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) else { return }
+    up.flags = []
+    up.post(tap: .cghidEventTap)
+}
+
+/// Press and hold the left button at `pt` for `duration` seconds without moving, then release.
+func pressHold(at pt: CGPoint, duration: TimeInterval) {
+    guard let move = CGEvent(mouseEventSource: evSource, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left),
+          let down = CGEvent(mouseEventSource: evSource, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left) else {
+        return
+    }
+    move.flags = []
+    down.flags = []
+    move.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.04)
+    down.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: max(0.0, duration))
+    releaseMouse(at: pt)
+}
+
 func openURL(_ urlString: String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -554,9 +666,29 @@ func assertFrontmostOribar() {
     }
 }
 
+/// Writes the system dialogs on screen right now to `dialogs_at_failure.txt` in the run's temp directory.
+func recordSystemDialogs() {
+    let tmpDir = CommandLine.arguments[4] as NSString
+    let p = Process()
+    let pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: tmpDir.appendingPathComponent("system_dialogs"))
+    p.standardOutput = pipe
+    p.standardError = pipe
+    var report = "(弹窗检测器执行失败)"
+    if (try? p.run()) != nil {
+        let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        p.waitUntilExit()
+        report = p.terminationStatus == 0 ? "(未检测到系统弹窗)" : text
+    }
+    fputs("System dialogs on screen: \(report)\n", stderr)
+    try? report.write(toFile: tmpDir.appendingPathComponent("dialogs_at_failure.txt"), atomically: true, encoding: .utf8)
+}
+
 func fail(_ msg: String) -> Never {
     fputs("FAIL: \(msg)\n", stderr)
     let shot = captureScreen("99_failure_state.png", caption: "失败时刻桌面状态截图")
+    recordSystemDialogs()
     recordStep("失败异常点", status: "FAIL", start: Date(), detail: msg, screenshot: shot)
     writeResultJSON()
     exit(1)
@@ -607,6 +739,7 @@ if let extras = axVal(appAX, kAXExtrasMenuBarAttribute) {
             fail("Menu Bar popover did not re-open #2")
         }
         Thread.sleep(forTimeInterval: 0.08)
+        assertOribarWindowsOnScreen("menu re-open #2")
         sendKey(keyCode: 53) // Esc
         guard waitUntil(0.45, { !onscreenWindows(forOwnerPID: pid).contains(where: { ($0[kCGWindowBounds as String] as? [String: Any])?["Height"] as? Double ?? 0 > 120 }) }) else {
             fail("Menu Bar popover did not dismiss on Esc #2")
@@ -618,6 +751,7 @@ if let extras = axVal(appAX, kAXExtrasMenuBarAttribute) {
             fail("Menu Bar popover did not re-open #3")
         }
         Thread.sleep(forTimeInterval: 0.08)
+        assertOribarWindowsOnScreen("menu re-open #3")
         clickPoint(outsideDismissPt)
         guard waitUntil(0.45, { !onscreenWindows(forOwnerPID: pid).contains(where: { ($0[kCGWindowBounds as String] as? [String: Any])?["Height"] as? Double ?? 0 > 120 }) }) else {
             fail("Menu Bar popover did not dismiss on outside click #3")
@@ -767,6 +901,7 @@ if let aiWin = (axVal(appAX, kAXWindowsAttribute) as? [AXUIElement])?.first(wher
         }
         Thread.sleep(forTimeInterval: 0.12)
         assertFrontmostOribar()
+        assertOribarWindowsOnScreen("AI Chat re-open")
         sendKey(keyCode: 53)
         print("PASS: AI Chat no-key modal does not lock panel and reopens cleanly")
     } else {
@@ -823,6 +958,227 @@ if let launcherWin = (axVal(appAX, kAXWindowsAttribute) as? [AXUIElement])?.firs
     sendKey(keyCode: 53)
     recordStep("启动器 Cmd+A 清空与搜索排名及高速输入稳定性", start: s4Start, detail: "bd 命中首屏靠前，Cmd+A 全选删除后键入 128*6.5 收敛结果为 832", screenshot: sh5)
 }
+
+// 4b-4d. Launcher pointer checks (BUG-O34 / BUG-O35 / BUG-O36). Zero pollution: no Return, no double click, no
+// drop (a row drag is cancelled with Esc while the button is still held, on a temp file this driver created).
+func launcherWindowBounds() -> CGRect? {
+    for w in onscreenWindows(forOwnerPID: pid) {
+        guard let b = w[kCGWindowBounds as String] as? [String: Any],
+              let x = b["X"] as? Double, let y = b["Y"] as? Double,
+              let bw = b["Width"] as? Double, let bh = b["Height"] as? Double,
+              bw >= 740, bh >= 300 else { continue }
+        return CGRect(x: x, y: y, width: bw, height: bh)
+    }
+    return nil
+}
+
+func launcherAXWindow() -> AXUIElement? {
+    (axVal(appAX, kAXWindowsAttribute) as? [AXUIElement])?.first(where: { w in
+        guard let f = axFrameOf(w) else { return false }
+        return f.width >= 740
+    })
+}
+
+func axTextsContain(_ win: AXUIElement, _ needles: [String]) -> Bool {
+    var texts: [(String, CGRect)] = []
+    collectAXTexts(win, out: &texts)
+    return texts.contains(where: { t in needles.contains(where: { t.0.contains($0) }) })
+}
+
+let filterPopoverNeedles = ["Full-Text Search", "全文搜索"]
+
+/// The Launcher filter button: AX description "Filter" / tooltip "Search Filters"; fallback = left-most small
+/// button of the trailing header cluster (filter, usage medal, pin, settings).
+func launcherFilterButtonCenter(_ win: AXUIElement, winFrame: CGRect) -> CGPoint? {
+    if let hit = findAXElement(win, matching: { elem, t, f in
+        guard (axVal(elem, kAXRoleAttribute) as? String) == kAXButtonRole, f.width > 4, f.height > 4,
+              f.minY - winFrame.minY < 61 else { return false }
+        let help = (axVal(elem, kAXHelpAttribute) as? String) ?? ""
+        return t == "Filter" || help.hasPrefix("Search Filters") || help.hasPrefix("搜索筛选")
+    }) {
+        return CGPoint(x: hit.1.midX, y: hit.1.midY)
+    }
+    var frames: [(String, CGRect)] = []
+    collectAXFrames(win, out: &frames)
+    let cluster = frames.filter { $0.1.minY - winFrame.minY < 61 && $0.1.minX > winFrame.minX + 560 && $0.1.width <= 30 && $0.1.height <= 30 && $0.1.width >= 16 }
+    guard let leftMost = cluster.min(by: { $0.1.minX < $1.1.minX }) else { return nil }
+    return CGPoint(x: leftMost.1.midX, y: leftMost.1.midY)
+}
+
+/// A point inside the Launcher that hits no interactive control (so clicking it only tests popover dismissal).
+func launcherNeutralPoint(_ winFrame: CGRect) -> CGPoint? {
+    let unsafeRoles: Set<String> = [kAXButtonRole, kAXTextFieldRole, kAXTextAreaRole, kAXCheckBoxRole, kAXMenuButtonRole,
+                                    kAXPopUpButtonRole, kAXRadioButtonRole, "AXLink", kAXCellRole, kAXRowRole,
+                                    kAXIncrementorRole, kAXSliderRole, kAXComboBoxRole]
+    let candidates = [
+        CGPoint(x: winFrame.minX + 240, y: winFrame.minY + 470),
+        CGPoint(x: winFrame.minX + 640, y: winFrame.minY + 300),
+        CGPoint(x: winFrame.minX + 640, y: winFrame.minY + 440),
+        CGPoint(x: winFrame.minX + 100, y: winFrame.minY + 400)
+    ]
+    let sysWide = AXUIElementCreateSystemWide()
+    for pt in candidates {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(sysWide, Float(pt.x), Float(pt.y), &hit) == .success, let hit else { continue }
+        var hitPid: pid_t = 0
+        AXUIElementGetPid(hit, &hitPid)
+        let role = (axVal(hit, kAXRoleAttribute) as? String) ?? ""
+        if hitPid == pid && !unsafeRoles.contains(role) {
+            return pt
+        }
+    }
+    return nil
+}
+
+// 4b. BUG-O34: filter popover closes on an outside click and on Esc (Esc closes the popover first, not the Launcher)
+let s4bStart = Date()
+openURL("oribar://search?q=bd")
+guard waitUntil(2.0, { launcherWindowBounds() != nil }), let lw4b = launcherAXWindow(), let lf4b = axFrameOf(lw4b) else {
+    fail("Launcher did not re-open for the filter popover check")
+}
+assertFrontmostOribar()
+Thread.sleep(forTimeInterval: 0.3)
+guard let filterBtn = launcherFilterButtonCenter(lw4b, winFrame: lf4b) else {
+    fail("G-POPOVER: Launcher filter button not found in the header AX tree")
+}
+clickPoint(filterBtn)
+guard waitUntil(1.0, { axTextsContain(lw4b, filterPopoverNeedles) }) else {
+    fail("G-POPOVER: clicking the Launcher filter button did not show 'Full-Text Search'")
+}
+let sh5b = captureScreen("05b_launcher_filter_popover.png", caption: "启动器筛选浮层由真实点击打开（Full-Text Search 可见）")
+guard let neutral = launcherNeutralPoint(lf4b) else {
+    fail("G-POPOVER: no neutral (non-control) point found inside the Launcher for the outside-click check")
+}
+clickPoint(neutral)
+guard waitUntil(0.8, { !axTextsContain(lw4b, filterPopoverNeedles) }) else {
+    fail("BUG-O34: Launcher filter popover stayed open after a click elsewhere in the Launcher")
+}
+guard launcherWindowBounds() != nil else {
+    fail("BUG-O34: an outside click on the filter popover closed the whole Launcher")
+}
+clickPoint(filterBtn)
+guard waitUntil(1.0, { axTextsContain(lw4b, filterPopoverNeedles) }) else {
+    fail("G-POPOVER: Launcher filter popover did not re-open")
+}
+sendKey(keyCode: 53)
+guard waitUntil(0.8, { !axTextsContain(lw4b, filterPopoverNeedles) }) else {
+    fail("BUG-O34: Esc did not close the Launcher filter popover")
+}
+Thread.sleep(forTimeInterval: 0.15)
+guard launcherWindowBounds() != nil else {
+    fail("BUG-O34: Esc with the filter popover open closed the whole Launcher instead of only the popover")
+}
+print("PASS: Launcher filter popover: real click opens, outside click closes, Esc closes popover only")
+recordStep("启动器筛选浮层：外部点击关闭 / Esc 先关浮层不关启动器", start: s4bStart, detail: "真实点击打开 Full-Text Search 浮层；点击启动器内空白处关闭；再次打开后 Esc 只关浮层，启动器仍在屏幕上", screenshot: sh5b)
+
+// 4c. BUG-O35: the search header drags the Launcher (leading edge of the 61 pt search bar)
+let s4cStart = Date()
+guard let lb4c = launcherWindowBounds() else {
+    fail("Launcher not on screen before the header drag check")
+}
+let headerGrab = CGPoint(x: lb4c.minX + 6, y: lb4c.minY + 30)
+pressHold(at: headerGrab, duration: 0.45)
+Thread.sleep(forTimeInterval: 0.15)
+guard let lbHold = launcherWindowBounds() else {
+    fail("G-HEADER: press-and-hold on the Launcher header closed the Launcher")
+}
+if abs(lbHold.minX - lb4c.minX) > 2 || abs(lbHold.minY - lb4c.minY) > 2 {
+    fail("G-HEADER: press-and-hold without moving shifted the Launcher (\(lb4c.origin) -> \(lbHold.origin))")
+}
+dragPath(from: headerGrab, to: CGPoint(x: headerGrab.x + 120, y: headerGrab.y + 60), steps: 14, stepDelay: 0.016)
+Thread.sleep(forTimeInterval: 0.25)
+guard let lbMoved = launcherWindowBounds() else {
+    fail("BUG-O35: Launcher disappeared while its header was dragged")
+}
+let movedDX = lbMoved.minX - lb4c.minX
+let movedDY = lbMoved.minY - lb4c.minY
+if max(abs(movedDX), abs(movedDY)) < 30 {
+    fail("BUG-O35: dragging the Launcher search header moved the window only (\(movedDX), \(movedDY)) pt (expected >= 30 pt)")
+}
+let sh5c = captureScreen("05c_launcher_header_drag.png", caption: "拖动启动器搜索栏头部，窗口随指针移动")
+let focusAfterDrag = focusedElementRoleAndValue().0
+// Typing right after the drag must still land in the search query ("bd" -> "bdz"; nothing is executed).
+sendUnicode("z", delayUs: 8_000)
+guard waitUntil(1.0, { launcherAXWindow().map { axTextsContain($0, ["bdz"]) } ?? false }) else {
+    sendKey(keyCode: 53)
+    fail("BUG-O35: typing after the header drag did not land in the Launcher search field (focus role=\(focusAfterDrag))")
+}
+// Drag it back so the remembered session position stays where the user had it.
+dragPath(from: CGPoint(x: lbMoved.minX + 6, y: lbMoved.minY + 30), to: headerGrab, steps: 14, stepDelay: 0.016)
+Thread.sleep(forTimeInterval: 0.2)
+sendKey(keyCode: 53)
+guard waitUntil(1.0, { launcherWindowBounds() == nil }) else {
+    fail("Launcher did not close on Esc after the header drag")
+}
+print("PASS: Launcher header drag moved the window by (\(Int(movedDX)), \(Int(movedDY))) pt; focus role after drag = \(focusAfterDrag)")
+recordStep("启动器搜索栏头部拖动窗口", start: s4cStart, detail: "按住不动 0.45s 窗口不动不关闭；头部拖动后 kCGWindowBounds 位移 (\(Int(movedDX)), \(Int(movedDY))) pt ≥ 30pt；拖动后键入 z 落入搜索框（bd→bdz）；拖回原位后 Esc 关闭", screenshot: sh5c)
+Thread.sleep(forTimeInterval: 0.2)
+
+// 4d. BUG-O36: dragging a file row keeps the Launcher visible mid-drag; Esc cancels the drag (no drop anywhere)
+let s4dStart = Date()
+let dragProbeDir = (CommandLine.arguments.count > 4 ? CommandLine.arguments[4] : NSTemporaryDirectory()) + "/oribar_e2e_drag_probe_dir"
+let dragProbeName = "oribar_e2e_drag_probe.txt"
+try? FileManager.default.createDirectory(atPath: dragProbeDir, withIntermediateDirectories: true)
+FileManager.default.createFile(atPath: dragProbeDir + "/" + dragProbeName, contents: Data("oribar live e2e drag probe\n".utf8))
+var navQuery = URLComponents()
+navQuery.scheme = "oribar"
+navQuery.host = "search"
+navQuery.queryItems = [URLQueryItem(name: "q", value: (dragProbeDir as NSString).resolvingSymlinksInPath + "/")]
+openURL(navQuery.string ?? "oribar://search")
+guard waitUntil(2.0, { launcherWindowBounds() != nil }), let lw4d = launcherAXWindow() else {
+    fail("Launcher did not open on the drag-probe directory")
+}
+assertFrontmostOribar()
+var probeRow: (String, CGRect)?
+_ = waitUntil(2.0, {
+    var texts: [(String, CGRect)] = []
+    collectAXTexts(lw4d, out: &texts)
+    // Results list only (left 480 pt): the preview pane on the right repeats the file name.
+    let listMaxX = (launcherWindowBounds()?.minX ?? 0) + 480
+    probeRow = texts.first(where: { $0.0.contains(dragProbeName) && $0.1.width > 4 && $0.1.height > 4 && $0.1.minX < listMaxX })
+    return probeRow != nil
+})
+guard let probeRow, let lb4d = launcherWindowBounds() else {
+    sendKey(keyCode: 53)
+    fail("G-DRAG: file-backed probe row '\(dragProbeName)' not listed in the Launcher (path navigation)")
+}
+// Grab the row on its title text, inside the 480 pt results list.
+let rowGrab = CGPoint(x: min(probeRow.1.midX, lb4d.minX + 300), y: probeRow.1.midY)
+dragPath(from: rowGrab, to: CGPoint(x: rowGrab.x + 10, y: rowGrab.y + 70), steps: 12, stepDelay: 0.02, release: false)
+Thread.sleep(forTimeInterval: 0.35)
+let visibleMidDrag = launcherWindowBounds() != nil
+let sh5d = captureScreen("05d_launcher_row_drag_mid.png", caption: "拖动文件结果行途中（按键未松开）启动器仍在屏幕上")
+sendKey(keyCode: 53) // Esc while the button is held: cancels the drag session, nothing is dropped
+Thread.sleep(forTimeInterval: 0.2)
+releaseMouse(at: CGPoint(x: rowGrab.x + 10, y: rowGrab.y + 70))
+Thread.sleep(forTimeInterval: 0.5)
+// (~/Desktop is TCC-protected and is deliberately not read: a permission prompt would block the run. The drag is
+// cancelled with Esc before release, so nothing is dropped; a move of the probe file would still be caught here.)
+if !FileManager.default.fileExists(atPath: dragProbeDir + "/" + dragProbeName) {
+    fail("G-LEAK: the cancelled row drag moved the probe file '\(dragProbeName)' out of its temp directory")
+}
+if !visibleMidDrag {
+    fail("BUG-O36: the Launcher was hidden mid-drag while a file row was being dragged")
+}
+if launcherWindowBounds() != nil {
+    sendKey(keyCode: 53)
+}
+guard waitUntil(1.0, { launcherWindowBounds() == nil }) else {
+    fail("Launcher did not close on Esc after the cancelled row drag")
+}
+guard waitUntil(0.8, {
+    onscreenWindows(forOwnerPID: pid).allSatisfy { w in
+        let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
+        let h = ((w[kCGWindowBounds as String] as? [String: Any])?["Height"] as? Double) ?? 0
+        return layer == 25 && h <= 44
+    }
+}) else {
+    fail("G-LEAK: ghost Oribar windows left after the row drag: \(onscreenWindows(forOwnerPID: pid))")
+}
+try? FileManager.default.removeItem(atPath: dragProbeDir)
+print("PASS: Launcher stayed visible during a file-row drag; Esc cancelled the drag and closed the Launcher with zero ghost windows")
+recordStep("启动器文件行拖动：拖动途中启动器保持可见 / Esc 关闭零残留", start: s4dStart, detail: "临时探针文件行向下拖动 70pt（按键未松开）时启动器仍在屏幕上；Esc 取消拖动（无任何投放）后松开，再 Esc 关闭启动器，零幽灵窗口，探针文件仍在原临时目录（未被移动）", screenshot: sh5d)
+Thread.sleep(forTimeInterval: 0.2)
 
 // ---- Audit 2026-12-15 safe live checks (Translate / Notes / AI Chat) ----
 // Safety rules: never send ⌘⌫ / ⇧⌘⌫ / ⌘1…9 unless the focused Oribar window is verified to be AI Chat;
@@ -1064,11 +1420,17 @@ print("PASS: Zero leaked overlays or ghost windows on desktop")
 let sh6 = captureScreen("06_desktop_clean.png", caption: "全部关闭后桌面无残留浮窗")
 recordStep("桌面残留浮窗零泄漏检查", start: s5Start, detail: "仅剩菜单栏 StatusItem，无幽灵窗口", screenshot: sh6)
 
+guard onScreenWindowsChecked > 0 else {
+    fail("On-screen check never saw an Oribar window (\(onScreenChecks) checks)")
+}
+print("PASS: every Oribar window fully on screen (\(onScreenChecks) checks, \(onScreenWindowsChecked) window observations)")
+recordStep("所有 Oribar 窗口完全位于屏幕可见区域内", start: Date(), detail: "\(onScreenChecks) 次检查共观测 \(onScreenWindowsChecked) 个窗口（含每张截图与菜单/AI 面板重开），全部位于可见区域内", screenshot: "")
+
 writeResultJSON()
 SWIFT
 
 swiftc -O "$TMP_DIR/driver.swift" -o "$TMP_DIR/live_e2e_driver"
-if ! "$TMP_DIR/live_e2e_driver" "$ORIBAR_PID" "$SHOTS_DIR" "$TMP_DIR/driver_result.json"; then
+if ! "$TMP_DIR/live_e2e_driver" "$ORIBAR_PID" "$SHOTS_DIR" "$TMP_DIR/driver_result.json" "$TMP_DIR"; then
     emit_qa_report "FAIL" "live_e2e_driver assertions failed" "" 0
     exit 1
 fi

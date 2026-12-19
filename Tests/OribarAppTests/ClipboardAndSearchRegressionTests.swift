@@ -748,4 +748,754 @@ extension OribarAppIntegrationTests {
         #expect(clipHandled == true)
         #expect(clipTV.selectedRange() == NSRange(location: 0, length: clipQuery.utf16.count))
     }
+
+    // MARK: - Launcher / overlay-popover pointer regressions (BUG-O34, BUG-O35, BUG-O36)
+    //
+    // Everything below only uses AppKit / SwiftUI / AX APIs that already existed at the buggy commit
+    // (matched by type name or AX label where a fix may add new types), because the bug-replay gate
+    // compiles this file against that historical commit.
+
+    /// Deterministic launcher search backend: fixed file-backed rows, records executed item IDs, never opens anything.
+    private final class PointerStubSearchService: LauncherSearchServicing, @unchecked Sendable {
+        private let lock = NSLock()
+        private let rows: [SearchItem]
+        private var _executed: [String] = []
+
+        init(rows: [SearchItem]) { self.rows = rows }
+
+        var executedItemIDs: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return _executed
+        }
+
+        func search(query: SearchQuery, context: SearchContext) async -> [SearchItem] { rows }
+        func enterExtension(item: SearchItem, subQuery: String, context: SearchContext) async -> [SearchItem] { rows }
+        func defaultSuggestions(mode: SearchMode) async -> [SearchItem] { rows }
+        func execute(action: ActionItem, on item: SearchItem) async throws -> ActionExecutionResult {
+            record(item.id)
+            return ActionExecutionResult(shouldDismissLauncher: false)
+        }
+
+        private func record(_ id: String) {
+            lock.lock()
+            _executed.append(id)
+            lock.unlock()
+        }
+    }
+
+    private struct PointerLauncherFixture {
+        let controller: LauncherPanelController
+        let viewModel: LauncherViewModel
+        let service: PointerStubSearchService
+        let panel: OribarFloatingPanel
+        /// Number of `viewModel.onDismiss` invocations (row drags used to call it at drag start: BUG-O36).
+        let dismissCount: () -> Int
+    }
+
+    /// Mounts the real `LauncherPanelController` (real `OribarFloatingPanel` + hosting view) over a stub search
+    /// service that returns three file-backed rows (real temp files, `isPinned == false`).
+    @MainActor
+    private static func mountPointerLauncher(env: RegressionIsolatedTestEnv) async throws -> PointerLauncherFixture {
+        var rows: [SearchItem] = []
+        for (idx, name) in ["Pointer Alpha", "Pointer Beta", "Pointer Gamma"].enumerated() {
+            let url = env.rootDir.appendingPathComponent("pointer-row-\(idx).txt")
+            try "pointer row \(idx)".write(to: url, atomically: true, encoding: .utf8)
+            rows.append(SearchItem(
+                id: "pointer-row-\(idx)",
+                title: name,
+                subtitle: url.path,
+                category: .file,
+                filePath: url.path,
+                actions: [ActionItem(id: "open", kind: .open, title: "Open", iconName: "doc", isPrimary: true)]
+            ))
+        }
+        let service = PointerStubSearchService(rows: rows)
+        let vm = LauncherViewModel(searchService: service, settingsStore: env.settingsStore)
+        let controller = LauncherPanelController(
+            viewModel: vm,
+            themeManager: env.themeManager,
+            settingsStore: env.settingsStore,
+            hotkeyManager: env.hotkeyManager
+        )
+        final class Counter { var value = 0 }
+        let counter = Counter()
+        let originalDismiss = vm.onDismiss
+        vm.onDismiss = {
+            counter.value += 1
+            originalDismiss?()
+        }
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.35)
+        let panel = try #require(NSApp.windows.compactMap { $0 as? OribarFloatingPanel }.first(where: { (p: OribarFloatingPanel) -> Bool in
+            p.isVisible && abs(p.frame.width - LauncherGeometry.mainSize.width) < 2
+        }), "Launcher panel did not open")
+        let observed1: Bool = vm.items.count == 3
+        #expect(observed1, "precondition: launcher shows the 3 stub file rows (got \(vm.items.count))")
+        return PointerLauncherFixture(controller: controller, viewModel: vm, service: service, panel: panel, dismissCount: { counter.value })
+    }
+
+    /// Real left-mouse event routed through `NSApplication.sendEvent` (local event monitors + window hit-testing),
+    /// i.e. the same path a physical click takes once AppKit dequeued it.
+    @MainActor
+    private static func appSendMouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow, clickCount: Int = 1) throws {
+        let event = try #require(NSEvent.mouseEvent(
+            with: type,
+            location: point,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: clickCount,
+            pressure: type == .leftMouseUp ? 0 : 1
+        ))
+        NSApp.sendEvent(event)
+    }
+
+    @MainActor
+    private static func appClick(at point: NSPoint, in window: NSWindow, clickCount: Int = 1) throws {
+        try appSendMouse(.leftMouseDown, at: point, in: window, clickCount: clickCount)
+        try appSendMouse(.leftMouseUp, at: point, in: window, clickCount: clickCount)
+    }
+
+    @MainActor
+    private static func appPressKey(_ keyCode: UInt16, chars: String, in window: NSWindow) throws {
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: chars,
+            charactersIgnoringModifiers: chars,
+            isARepeat: false,
+            keyCode: keyCode
+        ))
+        NSApp.sendEvent(event)
+    }
+
+    /// Turns on AppKit's `AXEnhancedUserInterface` so SwiftUI exposes its accessibility tree in-process.
+    @MainActor
+    private static func pointerEnableAXTree() -> () -> Void {
+        let selector = NSSelectorFromString("accessibilitySetEnhancedUserInterfaceAttribute:")
+        NSApplication.shared.perform(selector, with: NSNumber(value: true))
+        return { NSApplication.shared.perform(selector, with: NSNumber(value: false)) }
+    }
+
+    /// Depth-first AX search on label / title / help text.
+    @MainActor
+    private static func pointerFindAX(in root: AnyObject, depth: Int = 0, where matches: (String) -> Bool) -> AnyObject? {
+        guard depth < 80 else { return nil }
+        let label: String? = root.accessibilityLabel?() ?? nil
+        let title: String? = root.accessibilityTitle?() ?? nil
+        let help: String? = root.accessibilityHelp?() ?? nil
+        for text in [label, title, help] {
+            if let text, !text.isEmpty, matches(text) { return root }
+        }
+        let children: [Any] = (root.accessibilityChildren?() ?? nil) ?? []
+        for child in children {
+            if let hit = pointerFindAX(in: child as AnyObject, depth: depth + 1, where: matches) { return hit }
+        }
+        return nil
+    }
+
+    /// Window-coordinate center of the AX element matching `matches`, or `fallback` when AX does not expose it.
+    @MainActor
+    private static func pointerAXCenter(in window: NSWindow, fallback: NSPoint, where matches: (String) -> Bool) -> NSPoint {
+        guard let content = window.contentView,
+              let element = pointerFindAX(in: content, where: matches),
+              let frame: NSRect = element.accessibilityFrame?(),
+              frame.width > 0, frame.height > 0 else {
+            return fallback
+        }
+        return window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+    }
+
+    @MainActor
+    private static func pointerHasAXText(in window: NSWindow, where matches: (String) -> Bool) -> Bool {
+        guard let content = window.contentView else { return false }
+        return pointerFindAX(in: content, where: matches) != nil
+    }
+
+    @MainActor
+    private static func pointerDragRegions(in view: NSView) -> [NSView] {
+        (String(describing: type(of: view)).contains("WindowDragRegionView") ? [view] : []) + view.subviews.flatMap(pointerDragRegions(in:))
+    }
+
+    /// Runs `body` with NSView's drag-session entry points replaced by a recorder:
+    /// `beginDraggingSession(with:event:source:)` and, where AppKit has it (seen on macOS 27.3, where SwiftUI's
+    /// `.onDrag` starts its session through it), `beginDraggingSessionWithItems:gesture:source:`.
+    ///
+    /// SwiftUI still runs the row's `.onDrag` closure exactly as for a physical drag (that closure is what hid the
+    /// Launcher: BUG-O36), but no real AppKit drag session is started: a synthetic drag would otherwise leave an async
+    /// session pending that blocks the main thread in AppKit's drag loop (waiting for a physical mouse-up) the next
+    /// time any test spins the run loop, and its drop could land in another app. Returns the number of drag sessions
+    /// the UI tried to begin.
+    @MainActor
+    private static func withRecordedDragSessions(_ body: () async throws -> Void) async rethrows -> Int {
+        final class Box { var count = 0 }
+        let box = Box()
+        let selectors = [
+            #selector(NSView.beginDraggingSession(with:event:source:)),
+            // Looked up by name so this still builds and runs where AppKit does not have it.
+            NSSelectorFromString("beginDraggingSessionWithItems:gesture:source:")
+        ]
+        // An inert session object: callers may configure it, but it never reaches the window server.
+        let inertSession = (NSDraggingSession.self as NSObject.Type).init()
+        // The third argument is an NSEvent for one selector and an NSGestureRecognizer for the other; neither is read.
+        let recorder: @convention(block) (NSView, NSArray, AnyObject, AnyObject) -> NSObject = { _, _, _, _ in
+            box.count += 1
+            return inertSession
+        }
+        let implementation = imp_implementationWithBlock(recorder)
+        let originals: [(Method, IMP)] = selectors.compactMap { selector in
+            class_getInstanceMethod(NSView.self, selector).map { ($0, method_setImplementation($0, implementation)) }
+        }
+        defer {
+            for (method, original) in originals { method_setImplementation(method, original) }
+        }
+        try await body()
+        return box.count
+    }
+
+    private static func isLauncherFilterRow(_ text: String) -> Bool {
+        text.contains("Full-Text Search") || text.contains("全文搜索")
+    }
+
+    private static func isLauncherFilterButton(_ text: String) -> Bool {
+        text == "Filter" || text.hasPrefix("Search Filters") || text.hasPrefix("搜索筛选")
+    }
+
+    // MARK: BUG-O34: self-drawn `.overlay` popovers must behave like transient popovers
+
+    // interactive-pair: LauncherRootView.forceShowFilterPopover
+    @Test @MainActor
+    func transientOverlayPopoverLauncherFilterDismissesOnOutsideClickEscAndReopen() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let restoreAX = Self.pointerEnableAXTree()
+        let fx = try await Self.mountPointerLauncher(env: env)
+        defer {
+            fx.controller.hide()
+            restoreAX()
+            env.cleanup()
+        }
+        let panel = fx.panel
+        let height = panel.frame.height
+        // Filter button: AX label "Filter" (SF Symbol) or its tooltip; geometric fallback = 4th button from the right.
+        let filterButton = Self.pointerAXCenter(in: panel, fallback: NSPoint(x: 680, y: height - LauncherGeometry.searchBarHeight / 2), where: Self.isLauncherFilterButton)
+        // Empty area of the results list (below the 3 rows): no row, no control.
+        let elsewhere = NSPoint(x: 240, y: 150)
+        let popoverIsOpen = { Self.pointerHasAXText(in: panel, where: Self.isLauncherFilterRow) }
+
+        // Real click on the filter button opens the popover.
+        try Self.appClick(at: filterButton, in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        try #require(popoverIsOpen(), "precondition: clicking the Launcher filter button shows 'Full-Text Search'")
+
+        // (a) A real click elsewhere inside the Launcher dismisses the popover.
+        try Self.appClick(at: elsewhere, in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let observed2: Bool = !popoverIsOpen()
+        #expect(observed2, "BUG-O34: Launcher filter popover stays open after a click elsewhere in the Launcher")
+        let observed3: Bool = fx.controller.isVisible
+        #expect(observed3, "BUG-O34: click elsewhere closed the whole Launcher instead of only the popover")
+
+        // (b) Esc closes ONLY the popover; the Launcher stays open.
+        if !fx.controller.isVisible {
+            fx.controller.show()
+            try await Self.pumpMainRunLoop(seconds: 0.25)
+        }
+        if !popoverIsOpen() {
+            try Self.appClick(at: filterButton, in: panel)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+        }
+        let observed4: Bool = popoverIsOpen()
+        #expect(observed4, "precondition: Launcher filter popover re-opened before Esc")
+        try Self.appPressKey(53, chars: "\u{1B}", in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let observed5: Bool = fx.controller.isVisible
+        #expect(observed5, "BUG-O34: Esc with the filter popover open closed the whole Launcher instead of only the popover")
+        let observed6: Bool = !popoverIsOpen()
+        #expect(observed6, "BUG-O34: Esc did not close the Launcher filter popover")
+        if fx.controller.isVisible {
+            // A second Esc (no popover left) still closes the Launcher as before.
+            try Self.appPressKey(53, chars: "\u{1B}", in: panel)
+            try await Self.pumpMainRunLoop(seconds: 0.15)
+            let observed7: Bool = !fx.controller.isVisible
+            #expect(observed7, "second Esc (no popover open) must still close the Launcher")
+        }
+
+        // (c) hide() + show() never brings the Launcher back with the popover still open.
+        if !fx.controller.isVisible {
+            fx.controller.show()
+            try await Self.pumpMainRunLoop(seconds: 0.25)
+        }
+        if !popoverIsOpen() {
+            try Self.appClick(at: filterButton, in: panel)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+        }
+        let observed8: Bool = popoverIsOpen()
+        #expect(observed8, "precondition: Launcher filter popover open before hide()")
+        fx.controller.hide()
+        try await Self.pumpMainRunLoop(seconds: 0.1)
+        fx.controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.3)
+        let observed9: Bool = fx.controller.isVisible
+        #expect(observed9, "precondition: Launcher re-shown")
+        let observed10: Bool = !popoverIsOpen()
+        #expect(observed10, "BUG-O34: Launcher re-opened after hide() with the filter popover still open")
+    }
+
+    // interactive-pair: ClipboardCardStripView.forceShowFilterMenu
+    @Test @MainActor
+    func transientOverlayPopoverClipboardCardFilterDismissesOnOutsideClickEscAndReopen() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let restoreAX = Self.pointerEnableAXTree()
+        let container = AppContainer(
+            settingsStore: env.settingsStore,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            pasteboardClient: InMemoryPasteboardClient(),
+            presentInitAlerts: false
+        )
+        defer {
+            container.uiCoordinator.clipboardController.hideAll()
+            restoreAX()
+            env.cleanup(container: container)
+        }
+        _ = try container.clipboardModule.clipboardStore.addText("Card Popover Probe", at: Date())
+        let vm = container.uiCoordinator.clipboardViewModel
+        let controller = container.uiCoordinator.clipboardController
+        vm.viewMode = .card
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.3)
+        let strip = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.cardStripSize))
+        let size = ClipboardGeometry.cardStripSize
+        // Header row (42 pt): trailing buttons filter / gear / pin, 24 pt wide, 10 pt apart, 14 pt trailing padding.
+        let filterButton = Self.pointerAXCenter(in: strip, fallback: NSPoint(x: size.width - 14 - 24 * 2.5 - 10 * 2, y: size.height - 21), where: { $0 == "Filter" || $0.hasPrefix("Filter Type") })
+        // Empty part of the card strip to the right of the single card.
+        let elsewhere = NSPoint(x: 560, y: 80)
+        // `⌥1` (the per-kind shortcut column) only exists inside the type filter menu.
+        let isMenuRow: (String) -> Bool = { text in text.contains("⌥1") || text == "Image" || text == "图片" }
+        let menuIsOpen = { Self.pointerHasAXText(in: strip, where: isMenuRow) }
+
+        try Self.appClick(at: filterButton, in: strip)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        try #require(menuIsOpen(), "precondition: clicking the card-view filter button shows the type filter menu")
+
+        // (a) Click elsewhere inside the strip.
+        try Self.appClick(at: elsewhere, in: strip)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let observed11: Bool = !menuIsOpen()
+        #expect(observed11, "BUG-O34: Clipboard card filter menu stays open after a click elsewhere in the strip")
+        let observed12: Bool = controller.isVisible
+        #expect(observed12, "BUG-O34: click elsewhere closed the whole clipboard instead of only the filter menu")
+
+        // (b) Esc closes only the menu.
+        if !controller.isVisible {
+            controller.show()
+            try await Self.pumpMainRunLoop(seconds: 0.25)
+        }
+        if !menuIsOpen() {
+            try Self.appClick(at: filterButton, in: strip)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+        }
+        let observed13: Bool = menuIsOpen()
+        #expect(observed13, "precondition: card filter menu re-opened before Esc")
+        try Self.appPressKey(53, chars: "\u{1B}", in: strip)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let observed14: Bool = controller.isVisible
+        #expect(observed14, "BUG-O34: Esc with the card filter menu open closed the whole clipboard instead of only the menu")
+        let observed15: Bool = !menuIsOpen()
+        #expect(observed15, "BUG-O34: Esc did not close the Clipboard card filter menu")
+
+        // (c) hideAll() + show() comes back without the menu.
+        if !controller.isVisible {
+            controller.show()
+            try await Self.pumpMainRunLoop(seconds: 0.25)
+        }
+        if !menuIsOpen() {
+            try Self.appClick(at: filterButton, in: strip)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+        }
+        let observed16: Bool = menuIsOpen()
+        #expect(observed16, "precondition: card filter menu open before hideAll()")
+        controller.hideAll()
+        try await Self.pumpMainRunLoop(seconds: 0.1)
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.3)
+        let reopened = try #require(Self.visibleFloatingPanel(size: ClipboardGeometry.cardStripSize))
+        let reopenedMenuOpen = Self.pointerHasAXText(in: reopened, where: isMenuRow)
+        #expect(!reopenedMenuOpen, "BUG-O34: Clipboard card view re-opened with the filter menu still open")
+    }
+
+    // interactive-pair: SnippetsManagerView.forceShowPlaceholderMenu
+    @Test @MainActor
+    func transientOverlayPopoverSnippetsPlaceholderDismissesOnOutsideClickEscAndReopen() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let restoreAX = Self.pointerEnableAXTree()
+        let container = AppContainer(
+            settingsStore: env.settingsStore,
+            themeManager: env.themeManager,
+            hotkeyManager: env.hotkeyManager,
+            pasteboardClient: InMemoryPasteboardClient(),
+            presentInitAlerts: false
+        )
+        let controller = container.uiCoordinator.snippetsController
+        defer {
+            controller.hide()
+            restoreAX()
+            env.cleanup(container: container)
+        }
+        let vm = container.uiCoordinator.snippetsViewModel
+        let observed17: Bool = await vm.saveSnippet(SnippetEntryDTO(title: "Placeholder Popover Probe", content: "hello"))
+        #expect(observed17)
+        try await Self.pumpMainRunLoop(seconds: 0.1)
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.4)
+        func snippetsPanel() -> OribarFloatingPanel? { Self.visibleFloatingPanel(size: CGSize(width: 780, height: 520)) }
+        let panel = try #require(snippetsPanel(), "Snippets Manager did not open")
+        let observed18: Bool = !vm.snippets.isEmpty
+        #expect(observed18, "precondition: a snippet is selected so the editor shows the placeholder (+) button")
+        let isPlaceholderRow: (String) -> Bool = { $0 == "Single-line Input" || $0 == "单行输入" }
+        let isPlaceholderButton: (String) -> Bool = { $0 == "Insert Dynamic Placeholder" || $0 == "插入动态占位符" }
+        func menuIsOpen() -> Bool { snippetsPanel().map { Self.pointerHasAXText(in: $0, where: isPlaceholderRow) } ?? false }
+        func plusButton(in window: NSWindow) -> NSPoint {
+            Self.pointerAXCenter(in: window, fallback: NSPoint(x: 744, y: 520 - 38 - 1 - 26), where: isPlaceholderButton)
+        }
+        // Empty part of the groups sidebar (between the group list and Import / Export).
+        let elsewhere = NSPoint(x: 100, y: 160)
+
+        try Self.appClick(at: plusButton(in: panel), in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        try #require(menuIsOpen(), "precondition: clicking the (+) placeholder button shows the placeholder menu")
+
+        // (a) Click elsewhere inside the Snippets Manager.
+        try Self.appClick(at: elsewhere, in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let observed19: Bool = !menuIsOpen()
+        #expect(observed19, "BUG-O34: Snippets placeholder menu stays open after a click elsewhere in the window")
+        let observed20: Bool = controller.isVisible
+        #expect(observed20, "BUG-O34: click elsewhere closed the Snippets Manager instead of only the placeholder menu")
+
+        // (b) Esc closes only the menu.
+        if !controller.isVisible {
+            controller.show()
+            try await Self.pumpMainRunLoop(seconds: 0.3)
+        }
+        var current = try #require(snippetsPanel())
+        if !menuIsOpen() {
+            try Self.appClick(at: plusButton(in: current), in: current)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+        }
+        let observed21: Bool = menuIsOpen()
+        #expect(observed21, "precondition: placeholder menu re-opened before Esc")
+        try Self.appPressKey(53, chars: "\u{1B}", in: current)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let observed22: Bool = controller.isVisible
+        #expect(observed22, "BUG-O34: Esc with the placeholder menu open closed the whole Snippets Manager instead of only the menu")
+        let observed23: Bool = !menuIsOpen()
+        #expect(observed23, "BUG-O34: Esc did not close the Snippets placeholder menu")
+
+        // (c) hide() + show() comes back without the menu.
+        if !controller.isVisible {
+            controller.show()
+            try await Self.pumpMainRunLoop(seconds: 0.3)
+        }
+        current = try #require(snippetsPanel())
+        if !menuIsOpen() {
+            try Self.appClick(at: plusButton(in: current), in: current)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+        }
+        let observed24: Bool = menuIsOpen()
+        #expect(observed24, "precondition: placeholder menu open before hide()")
+        controller.hide()
+        try await Self.pumpMainRunLoop(seconds: 0.1)
+        controller.show()
+        try await Self.pumpMainRunLoop(seconds: 0.35)
+        let observed25: Bool = controller.isVisible
+        #expect(observed25, "precondition: Snippets Manager re-shown")
+        let observed26: Bool = !menuIsOpen()
+        #expect(observed26, "BUG-O34: Snippets Manager re-opened with the placeholder menu still open")
+    }
+
+    // MARK: BUG-O35: the Launcher search header must drag the floating window
+
+    @Test @MainActor
+    func launcherHeaderDragRegionMovesPanelAndKeepsSearchTyping() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let fx = try await Self.mountPointerLauncher(env: env)
+        defer {
+            fx.controller.hide()
+            env.cleanup()
+        }
+        let panel = fx.panel
+        let content = try #require(panel.contentView)
+        let height = panel.frame.height
+        let band = NSRect(x: 0, y: height - LauncherGeometry.searchBarHeight, width: panel.frame.width, height: LauncherGeometry.searchBarHeight)
+
+        // The search header hosts a drag region (window coordinates, inside the top 61 pt band).
+        let headerRegions = Self.pointerDragRegions(in: content).filter { region in
+            let frame = region.convert(region.bounds, to: nil)
+            return frame.width > 0 && frame.height > 0 && band.intersects(frame) && !region.isHidden
+        }
+        let observed27: Bool = !headerRegions.isEmpty
+        #expect(observed27, "BUG-O35: Launcher search bar has no WindowDragRegionView in its top \(Int(LauncherGeometry.searchBarHeight)) pt band")
+
+        // Hit-testing in window coordinates (the content view's superview space, as in the BUG-O30 checks):
+        // the empty leading edge of the search bar is a drag handle, the search text field itself is not.
+        func isDragRegion(at point: NSPoint) -> Bool {
+            content.hitTest(point).map { String(describing: type(of: $0)).contains("WindowDragRegion") } ?? false
+        }
+        let grab = NSPoint(x: 6, y: height - LauncherGeometry.searchBarHeight / 2)
+        let leadingEdgeIsDragRegion = isDragRegion(at: grab)
+        #expect(leadingEdgeIsDragRegion, "BUG-O35: the empty leading edge of the Launcher search bar (x=6) is not a drag region")
+        if let field = Self.findEditableTextField(in: content) {
+            let fieldFrame = field.convert(field.bounds, to: nil)
+            let fieldIsDragRegion = isDragRegion(at: NSPoint(x: fieldFrame.midX, y: fieldFrame.midY))
+            #expect(!fieldIsDragRegion, "search field must not act as a drag region")
+        }
+
+        // User grabs the empty leading edge of the search header and drags it (+80, -40).
+        let before = panel.frame.origin
+        let delta = CGSize(width: 80, height: -40)
+        try Self.appSendMouse(.leftMouseDown, at: grab, in: panel)
+        for step in 1...4 {
+            let f = CGFloat(step) / 4
+            try Self.appSendMouse(.leftMouseDragged, at: NSPoint(x: grab.x + delta.width * f, y: grab.y + delta.height * f), in: panel)
+        }
+        try Self.appSendMouse(.leftMouseUp, at: NSPoint(x: grab.x + delta.width, y: grab.y + delta.height), in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.1)
+
+        let observed28: Bool = fx.controller.isVisible
+        #expect(observed28, "BUG-O35: Launcher closed while its header was dragged")
+        let observed29: Bool = abs(panel.frame.origin.x - (before.x + delta.width)) < 0.5
+        #expect(observed29, "BUG-O35: Launcher did not follow the header drag horizontally (moved \(panel.frame.origin.x - before.x) pt, expected \(delta.width))")
+        let observed30: Bool = abs(panel.frame.origin.y - (before.y + delta.height)) < 0.5
+        #expect(observed30, "BUG-O35: Launcher did not follow the header drag vertically (moved \(panel.frame.origin.y - before.y) pt, expected \(delta.height))")
+
+        // Search focus survives the drag and typing still lands in the query.
+        let observed31: Bool = panel.firstResponder is NSTextView
+        #expect(observed31, "BUG-O35: header drag took keyboard focus away from the search field (firstResponder=\(String(describing: panel.firstResponder)))")
+        try Self.appPressKey(12, chars: "q", in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.1)
+        let observed32: Bool = fx.viewModel.queryText == "q"
+        #expect(observed32, "BUG-O35: typing after the header drag did not land in the search query (query=\(fx.viewModel.queryText))")
+    }
+
+    // MARK: BUG-O36: Launcher rows: instant single-click selection, drag keeps the Launcher on screen
+
+    @Test @MainActor
+    func launcherRowPointerSingleClickSelectsImmediately() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let fx = try await Self.mountPointerLauncher(env: env)
+        defer {
+            fx.controller.hide()
+            env.cleanup()
+        }
+        let panel = fx.panel
+        let height = panel.frame.height
+        // Rows start below search bar (61) + divider (1) + list padding (6) + section header (24 + 2); 52 pt rows, 2 pt apart.
+        let firstRowTop = LauncherGeometry.searchBarHeight + LauncherGeometry.dividerThickness + 6 + LauncherGeometry.sectionHeaderHeight + 2
+        func rowCenter(_ index: Int) -> NSPoint {
+            NSPoint(x: 200, y: height - (firstRowTop + CGFloat(index) * (LauncherGeometry.rowHeight + 2) + LauncherGeometry.rowHeight / 2))
+        }
+        let observed33: Bool = fx.viewModel.selectedItemIndex == 0
+        #expect(observed33, "precondition: first row selected on open")
+
+        // Single click on row 2: selected at once, not after the double-click timeout (\(NSEvent.doubleClickInterval) s).
+        try Self.appClick(at: rowCenter(1), in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.12)
+        let observed34: Bool = fx.viewModel.selectedItemIndex == 1
+        #expect(observed34, "BUG-O36: single click on row 2 was not applied within 0.12 s (selectedItemIndex=\(fx.viewModel.selectedItemIndex)); the double-tap gesture delays single-click selection")
+        let observed35: Bool = fx.service.executedItemIDs.isEmpty
+        #expect(observed35, "a single click must only select, never execute")
+
+        // Settle past the double-click interval, then a real double click on row 3 still executes that row.
+        try await Self.pumpMainRunLoop(seconds: max(0.6, NSEvent.doubleClickInterval + 0.1))
+        try Self.appClick(at: rowCenter(2), in: panel, clickCount: 1)
+        try Self.appClick(at: rowCenter(2), in: panel, clickCount: 2)
+        try await Self.pumpMainRunLoop(seconds: 0.4)
+        let observed36: Bool = fx.viewModel.selectedItemIndex == 2
+        #expect(observed36, "double click must select row 3")
+        let observed37: Bool = fx.service.executedItemIDs == ["pointer-row-2"]
+        #expect(observed37, "double click must still execute row 3 exactly once (executed=\(fx.service.executedItemIDs))")
+    }
+
+    @Test @MainActor
+    func launcherRowPointerDragKeepsLauncherVisibleMidDrag() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let fx = try await Self.mountPointerLauncher(env: env)
+        defer {
+            fx.controller.hide()
+            env.cleanup()
+        }
+        let panel = fx.panel
+        let height = panel.frame.height
+        let observed38: Bool = fx.viewModel.isPinned == false
+        #expect(observed38, "precondition: Launcher is not pinned")
+        let observed39: Bool = fx.viewModel.items.first?.filePath != nil
+        #expect(observed39, "precondition: first row is file-backed")
+        let firstRowTop = LauncherGeometry.searchBarHeight + LauncherGeometry.dividerThickness + 6 + LauncherGeometry.sectionHeaderHeight + 2
+        let start = NSPoint(x: 200, y: height - (firstRowTop + LauncherGeometry.rowHeight / 2))
+
+        // Press on the first file row and drag a short distance downward (button still held).
+        var dismissedMidDrag = 0
+        var visibleMidDrag = false
+        var panelVisibleMidDrag = false
+        let dragSessions = try await Self.withRecordedDragSessions {
+            try Self.appSendMouse(.leftMouseDown, at: start, in: panel)
+            for step in 1...8 {
+                try Self.appSendMouse(.leftMouseDragged, at: NSPoint(x: start.x + CGFloat(step) * 2, y: start.y - CGFloat(step) * 6), in: panel)
+                try await Self.pumpMainRunLoop(seconds: 0.02)
+            }
+            try await Self.pumpMainRunLoop(seconds: 0.25)
+            dismissedMidDrag = fx.dismissCount()
+            visibleMidDrag = fx.controller.isVisible
+            panelVisibleMidDrag = panel.isVisible
+            try Self.appSendMouse(.leftMouseUp, at: NSPoint(x: start.x + 16, y: start.y - 48), in: panel)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+        }
+        let observed40: Bool = dragSessions >= 1
+        #expect(observed40, "precondition: dragging the file row started a drag session (got \(dragSessions))")
+
+        // Mid-drag: the Launcher (the drag source window) must still be on screen and not dismissed.
+        let observed41: Bool = dismissedMidDrag == 0
+        #expect(observed41, "BUG-O36: starting a row drag dismissed the Launcher (onDismiss called \(dismissedMidDrag)x before mouse-up)")
+        #expect(visibleMidDrag, "BUG-O36: Launcher panel was hidden mid-drag (the drag image is orphaned and the drop lands on whatever is behind)")
+        #expect(panelVisibleMidDrag, "BUG-O36: Launcher panel was ordered out mid-drag")
+
+        // Esc closes the Launcher cleanly afterwards, with no leftover visible Launcher panels.
+        if fx.controller.isVisible {
+            try Self.appPressKey(53, chars: "\u{1B}", in: panel)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+        }
+        let observed42: Bool = !fx.controller.isVisible
+        #expect(observed42, "Launcher must close on Esc after the drag")
+        let ghosts = NSApp.windows.compactMap { $0 as? OribarFloatingPanel }.filter { (p: OribarFloatingPanel) -> Bool in
+            p.isVisible && abs(p.frame.width - LauncherGeometry.mainSize.width) < 2
+        }
+        let observed43: Bool = ghosts.isEmpty
+        #expect(observed43, "BUG-O36: \(ghosts.count) Launcher panel(s) still on screen after drag + Esc")
+    }
+
+    // MARK: BUG-O37: alignment guides belong to moving the window, not to any drag inside it
+
+    /// Window numbers of full-screen guide-level windows of this process that the window server has on screen.
+    @MainActor
+    private static func onScreenGuideWindowNumbers() -> Set<Int> {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let screenSizes = NSScreen.screens.map(\.frame.size)
+        return Set(list.compactMap { info -> Int? in
+            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == ProcessInfo.processInfo.processIdentifier,
+                  (info[kCGWindowLayer as String] as? NSNumber)?.intValue == NSWindow.Level.screenSaver.rawValue,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let width = (bounds["Width"] as? NSNumber)?.doubleValue,
+                  let height = (bounds["Height"] as? NSNumber)?.doubleValue,
+                  screenSizes.contains(where: { abs($0.width - width) < 1 && abs($0.height - height) < 1 })
+            else { return nil }
+            return (info[kCGWindowNumber as String] as? NSNumber)?.intValue
+        })
+    }
+
+    @Test @MainActor
+    func alignmentGuidesStayHiddenForDragsThatDoNotMoveTheWindow() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let fx = try await Self.mountPointerLauncher(env: env)
+        defer {
+            fx.controller.hide()
+            env.cleanup()
+        }
+        let panel = fx.panel
+        let height = panel.frame.height
+        let origin = panel.frame.origin
+        let screen = try #require(panel.screen ?? NSScreen.main)
+        let atCenter: Bool = abs(panel.frame.midX - screen.visibleFrame.midX) <= 8
+        #expect(atCenter, "precondition: the Launcher opens horizontally centered, inside the 8 pt guide threshold")
+        panel.dragGuidesEnabled = true
+        let baseline = Self.onScreenGuideWindowNumbers()
+
+        /// Press, drag downward in steps, look at the screen while the button is still held, release, look again.
+        func drag(from start: NSPoint) async throws -> (during: Int, after: Int) {
+            try Self.appSendMouse(.leftMouseDown, at: start, in: panel)
+            for step in 1...6 {
+                try Self.appSendMouse(.leftMouseDragged, at: NSPoint(x: start.x + CGFloat(step) * 2, y: start.y - CGFloat(step) * 6), in: panel)
+                try await Self.pumpMainRunLoop(seconds: 0.02)
+            }
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+            let during = Self.onScreenGuideWindowNumbers().subtracting(baseline).count
+            try Self.appSendMouse(.leftMouseUp, at: NSPoint(x: start.x + 12, y: start.y - 36), in: panel)
+            try await Self.pumpMainRunLoop(seconds: 0.2)
+            return (during, Self.onScreenGuideWindowNumbers().subtracting(baseline).count)
+        }
+
+        // (a) Drag a file row (the row starts a drag session; the window stays where it is).
+        let firstRowTop = LauncherGeometry.searchBarHeight + LauncherGeometry.dividerThickness + 6 + LauncherGeometry.sectionHeaderHeight + 2
+        let rowStart = NSPoint(x: 200, y: height - (firstRowTop + LauncherGeometry.rowHeight / 2))
+        var row = (during: 0, after: 0)
+        _ = try await Self.withRecordedDragSessions {
+            row = try await drag(from: rowStart)
+        }
+        let rowDragShowedNoGuide: Bool = row.during == 0
+        #expect(rowDragShowedNoGuide, "BUG-O37: dragging a file row put \(row.during) full-screen alignment guide window(s) on screen")
+        let rowGuideGone: Bool = row.after == 0
+        #expect(rowGuideGone, "BUG-O37: the alignment guide from a row drag is still on screen after mouse release")
+
+        let afterRowDrag = panel.frame.origin
+
+        // (b) Drag across an empty part of the results list (a selection-style drag, nothing moves).
+        if !fx.controller.isVisible {
+            fx.controller.show()
+            try await Self.pumpMainRunLoop(seconds: 0.25)
+        }
+        let empty = try await drag(from: NSPoint(x: 240, y: 150))
+        let emptyDragShowedNoGuide: Bool = empty.during == 0
+        #expect(emptyDragShowedNoGuide, "BUG-O37: dragging inside the window without moving it put \(empty.during) alignment guide window(s) on screen")
+        let emptyGuideGone: Bool = empty.after == 0
+        #expect(emptyGuideGone, "BUG-O37: the alignment guide from an in-window drag is still on screen after mouse release")
+        let windowDidNotMove: Bool = panel.frame.origin == origin
+        #expect(windowDidNotMove, "BUG-O37: an in-window drag nudged the Launcher window by snapping it (start \(origin), after row drag \(afterRowDrag), end \(panel.frame.origin))")
+    }
+
+    @Test @MainActor
+    func alignmentGuidesShowWhileTheWindowIsMovedNearCenter() async throws {
+        let env = try RegressionIsolatedTestEnv.make()
+        let fx = try await Self.mountPointerLauncher(env: env)
+        defer {
+            fx.controller.hide()
+            env.cleanup()
+        }
+        let panel = fx.panel
+        panel.dragGuidesEnabled = true
+        let start = panel.frame.origin
+        let grab = NSPoint(x: 6, y: panel.frame.height - LauncherGeometry.searchBarHeight / 2)
+        let baseline = Self.onScreenGuideWindowNumbers()
+        func newGuides() -> Int { Self.onScreenGuideWindowNumbers().subtracting(baseline).count }
+        /// Window coordinates that put the pointer `offset` away from where it grabbed the window.
+        func pointer(offsetFromStart offset: CGSize) -> NSPoint {
+            NSPoint(x: grab.x + start.x + offset.width - panel.frame.origin.x, y: grab.y + start.y + offset.height - panel.frame.origin.y)
+        }
+
+        try Self.appSendMouse(.leftMouseDown, at: grab, in: panel)
+        // Far from the center: the window moves, no guide.
+        try Self.appSendMouse(.leftMouseDragged, at: pointer(offsetFromStart: CGSize(width: 120, height: -40)), in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let movedFar: Bool = abs(panel.frame.origin.x - (start.x + 120)) < 0.5
+        #expect(movedFar, "precondition: the header drag moves the window (moved \(panel.frame.origin.x - start.x) pt)")
+        let farGuides = newGuides()
+        #expect(farGuides == 0, "BUG-O37: a guide is shown although the window is 120 pt from center")
+        // Back to within 8 pt of the horizontal center: guide on screen, window snapped to center.
+        try Self.appSendMouse(.leftMouseDragged, at: pointer(offsetFromStart: CGSize(width: 4, height: -40)), in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let nearGuides = newGuides()
+        #expect(nearGuides == 1, "BUG-O37: moving the window near center shows \(nearGuides) guide window(s), expected 1")
+        let snapped: Bool = abs(panel.frame.origin.x - start.x) < 0.5
+        #expect(snapped, "BUG-O37: the window did not snap to center (off by \(panel.frame.origin.x - start.x) pt)")
+        try Self.appSendMouse(.leftMouseUp, at: pointer(offsetFromStart: CGSize(width: 4, height: -40)), in: panel)
+        try await Self.pumpMainRunLoop(seconds: 0.2)
+        let afterRelease = newGuides()
+        #expect(afterRelease == 0, "BUG-O37: the alignment guide stays on screen after the window is released")
+    }
 }
