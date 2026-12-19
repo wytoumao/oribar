@@ -139,6 +139,17 @@ extension OribarAppIntegrationTests {
         }
     }
 
+    /// Pumps the main run loop for `seconds` of real time. `auditPump` counts 20 ms steps, and a step takes about
+    /// five times longer on a slow CI runner, so use this one when the code under test measures real time.
+    @MainActor
+    private static func auditPumpWallClock(_ seconds: TimeInterval) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            await Task.yield()
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     @MainActor
     private static func auditKey(
         _ keyCode: UInt16,
@@ -544,18 +555,18 @@ extension OribarAppIntegrationTests {
         try await Self.auditPump(0.1)
         #expect(overlay.isVisible == true)
 
-        // Tapping (releasing) Esc early does not unlock.
+        // Tapping (releasing) Esc early does not unlock. The hold is measured in real time, so the test is too.
         NSApp.sendEvent(try #require(Self.auditKey(53, chars: "\u{1B}", window: overlay)))
-        try await Self.auditPump(0.5)
+        try await Self.auditPumpWallClock(0.5)
         NSApp.sendEvent(try #require(Self.auditKey(53, chars: "\u{1B}", window: overlay, type: .keyUp)))
-        try await Self.auditPump(1.9)
+        try await Self.auditPumpWallClock(1.9)
         #expect(overlay.isVisible == true)
 
         // Holding Esc unlocks after ~2 s (not instantly).
         NSApp.sendEvent(try #require(Self.auditKey(53, chars: "\u{1B}", window: overlay)))
-        try await Self.auditPump(1.0)
+        try await Self.auditPumpWallClock(1.0)
         #expect(overlay.isVisible == true)
-        try await Self.auditPump(1.5)
+        try await Self.auditPumpWallClock(1.5)
         #expect(overlay.isVisible == false)
     }
 

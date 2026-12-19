@@ -360,3 +360,14 @@ bugs:
     expected_failure_pattern: "BUG-O39: double-click only copied the row"
     user_input: "Put the cursor in another app's text field, open the clipboard with its hotkey and double-click the 2nd row while Oribar lacks the Accessibility permission"
     expected_output: "Oribar asks macOS for the permission and a toast says the row was copied and that direct paste needs Accessibility; with the permission the row is pasted straight into that text field (no manual ⌘V)"
+
+  - id: BUG-O40
+    title: "Settings → General → Launch at Login only saves launchAtLogin in config.json and never registers a macOS login item, so Oribar does not start after login while the switch shows ON"
+    buggy_commit: 43122c8f2e823301cf41b0e38a8465128434b6a7
+    fix_commit: 586b7f2
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh launchAtLoginRegistersLoginItem"
+    expected_failure_pattern: "BUG-O40: launching with Launch at Login ON did not register Oribar as a login item"
+    user_input: "Turn on Settings → General → Launch at Login (or launch Oribar with a config that already has it ON), then log out and back in; turn it off again"
+    expected_output: "Oribar is on macOS's login list (System Settings › General › Login Items; SMAppService status enabled, recorded in login-item.json) and opens at login; turning the switch off removes it"

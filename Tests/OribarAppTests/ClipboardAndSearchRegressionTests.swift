@@ -244,9 +244,11 @@ extension OribarAppIntegrationTests {
         }
         #expect(!isDragRegion(at: NSPoint(x: 200, y: midY)), "search field must not act as a drag region")
 
-        // User grabs the empty left edge of the search pill and drags it up-right.
+        // User grabs the empty left edge of the search pill and drags it down-right. Down, not up: the stack is
+        // 630 pt tall and opens 40 pt above the bottom of the visible frame, so on a 768 pt screen (CI) a drag
+        // upward leaves the screen and the reopened clipboard is, by design, pulled back instead of staying put.
         let grab = NSPoint(x: 4, y: ClipboardGeometry.searchPillSize.height / 2)
-        let delta = CGSize(width: 80, height: 30)
+        let delta = CGSize(width: 80, height: -30)
         try Self.sendMouse(.leftMouseDown, at: grab, in: pill)
         try Self.sendMouse(.leftMouseDragged, at: NSPoint(x: grab.x + delta.width, y: grab.y + delta.height), in: pill)
         try Self.sendMouse(.leftMouseUp, at: NSPoint(x: grab.x + delta.width, y: grab.y + delta.height), in: pill)

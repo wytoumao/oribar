@@ -46,6 +46,12 @@ public final class AppContainer {
 
     public let uiCoordinator: OribarUICoordinator
 
+    /// nil for an app copy that must not manage the login list (see `SystemLoginItemService.canManage`).
+    public let loginItemService: LoginItemServicing?
+    private let loginItemRecords: LoginItemRecordStore
+    /// The Launch at Login value last handed to `loginItemService`; the settings sink acts only when it changes.
+    private var appliedLaunchAtLogin = false
+
     private let keyboardCleanController = KeyboardCleanOverlayController()
     private var cancellables: Set<AnyCancellable> = []
     private var vaultLockObservers: [NSObjectProtocol] = []
@@ -67,9 +73,12 @@ public final class AppContainer {
         vaultPBKDF2Iterations: UInt32 = VaultCryptoEngine.defaultPBKDF2Iterations,
         vaultPasteboardWriter: ConcealedPasteboardWriting? = nil,
         pasteboardClient: PasteboardClient? = nil,
+        loginItemService: LoginItemServicing? = nil,
         presentInitAlerts: Bool = true
     ) {
         self.settingsStore = settingsStore
+        self.loginItemService = loginItemService ?? Self.defaultLoginItemService(for: settingsStore)
+        self.loginItemRecords = LoginItemRecordStore(directory: settingsStore.applicationSupportDirectory)
         if settingsStore === SettingsStore.shared {
             settingsStore.asyncDiskPersistence = true
         }
@@ -304,6 +313,7 @@ public final class AppContainer {
 
         wireExtendedCallbacks()
         observeReactiveStores()
+        syncLoginItemAtLaunch()
         preloadInitialData()
     }
 
@@ -531,6 +541,11 @@ public final class AppContainer {
                     self.lastDragShelfMode = snap.dragShelfMode
                     self.uiCoordinator.dragShelfController.show(mode: snap.dragShelfMode)
                 }
+
+                // Settings → General → Launch at Login (and `.oriconfs` import) reach macOS's login list here
+                if snap.launchAtLogin != self.appliedLaunchAtLogin {
+                    self.applyLaunchAtLogin(snap.launchAtLogin)
+                }
             }
             .store(in: &cancellables)
 
@@ -571,6 +586,112 @@ public final class AppContainer {
                 self?.clipboardModule.sequentialQueue.autoCloseWhenEmpty = autoClose
             }
             .store(in: &cancellables)
+    }
+
+    // MARK: - Launch at Login
+
+    /// The real `SMAppService` backend only for the shared settings of an installed Oribar.app; isolated stores
+    /// (tests, `--self-test-capture`) get an in-memory stand-in so they never touch the user's login items.
+    private static func defaultLoginItemService(for settingsStore: SettingsStore) -> LoginItemServicing? {
+        guard settingsStore === SettingsStore.shared else { return InMemoryLoginItemService() }
+        let bundle = Bundle.main
+        guard SystemLoginItemService.canManage(bundleURL: bundle.bundleURL, bundleIdentifier: bundle.bundleIdentifier) else {
+            return nil
+        }
+        return SystemLoginItemService(bundleURL: bundle.bundleURL)
+    }
+
+    private func recordLoginItem(service: LoginItemServicing) {
+        loginItemRecords.save(LoginItemRecord(systemStatus: service.status, bundlePath: service.bundlePath))
+    }
+
+    /// Sets the switch to what macOS actually does, without the settings sink acting on it again.
+    private func adoptLaunchAtLogin(_ value: Bool) {
+        appliedLaunchAtLogin = value
+        if settingsStore.snapshot.launchAtLogin != value {
+            settingsStore.update { $0.launchAtLogin = value }
+        }
+    }
+
+    /// At launch, brings the saved switch and macOS's login list together, then records what macOS reports. Silent:
+    /// a failure here leaves the switch as the user set it, and the next launch (or flipping the switch, which
+    /// reports errors) tries again.
+    private func syncLoginItemAtLaunch() {
+        let wants = settingsStore.snapshot.launchAtLogin
+        appliedLaunchAtLogin = wants
+        guard let service = loginItemService else { return }
+        let decision = LoginItemLaunchDecision.decide(
+            wantsLaunchAtLogin: wants,
+            status: service.status,
+            record: loginItemRecords.load(),
+            bundlePath: service.bundlePath
+        )
+        switch decision {
+        case .keep:
+            break
+        case .register:
+            try? service.register()
+        case .adoptOff:
+            adoptLaunchAtLogin(false)
+        case .adoptOn:
+            adoptLaunchAtLogin(true)
+        }
+        recordLoginItem(service: service)
+    }
+
+    /// The user flipped Settings → General → Launch at Login (or imported a config that did).
+    private func applyLaunchAtLogin(_ wants: Bool) {
+        appliedLaunchAtLogin = wants
+        let lang = settingsStore.snapshot.preferredLanguage
+        guard let service = loginItemService else {
+            uiCoordinator.showToastHUD(OribarL10n.pick(
+                en: "Launch at Login works only for Oribar installed in Applications",
+                zh: "开机启动只对安装在「应用程序」文件夹里的 Oribar 生效",
+                language: lang
+            ))
+            return
+        }
+
+        var failure: Error?
+        do {
+            if wants {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+        } catch {
+            failure = error
+        }
+        let status = service.status
+        recordLoginItem(service: service)
+
+        if wants {
+            if status == .requiresApproval {
+                uiCoordinator.showToastHUD(OribarL10n.pick(
+                    en: "Allow Oribar in System Settings › General › Login Items to open it at login",
+                    zh: "请在「系统设置 › 通用 › 登录项」里允许 Oribar，开机才会自动启动",
+                    language: lang
+                ))
+                service.openSystemSettingsLoginItems()
+            } else if !status.isRegistered {
+                adoptLaunchAtLogin(false)
+                let reason = failure?.localizedDescription ?? status.rawValue
+                uiCoordinator.showToastHUD(OribarL10n.pick(
+                    en: "Could not turn on Launch at Login: \(reason)",
+                    zh: "开机启动设置失败：\(reason)",
+                    language: lang
+                ))
+            }
+        } else if status == .enabled {
+            // Anything but `.enabled` means Oribar no longer opens at login.
+            adoptLaunchAtLogin(true)
+            let reason = failure?.localizedDescription ?? status.rawValue
+            uiCoordinator.showToastHUD(OribarL10n.pick(
+                en: "Could not turn off Launch at Login: \(reason)",
+                zh: "关闭开机启动失败：\(reason)",
+                language: lang
+            ))
+        }
     }
 
     private func preloadInitialData() {

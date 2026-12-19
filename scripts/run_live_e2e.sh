@@ -709,10 +709,29 @@ let appAX = AXUIElementCreateApplication(pid)
 let s1Start = Date()
 if let extras = axVal(appAX, kAXExtrasMenuBarAttribute) {
     let extrasElem = extras as! AXUIElement
-    if let statusBtn = findAXElement(extrasElem, matching: { elem, _, frame in
-        let role = axVal(elem, kAXRoleAttribute) as? String
-        return role == kAXMenuBarItemRole && frame.width > 4 && frame.height > 4
-    }) {
+    let findStatusItem: () -> (AXUIElement, CGRect)? = {
+        findAXElement(extrasElem, matching: { elem, _, frame in
+            let role = axVal(elem, kAXRoleAttribute) as? String
+            return role == kAXMenuBarItemRole && frame.width > 4 && frame.height > 4
+        })
+    }
+    // The first Accessibility call to Oribar makes macOS show its "<tool> Accessing Oribar" indicator in the menu
+    // bar, which slides Oribar's status item sideways about 0.1 s later. A click at the frame read before the slide
+    // lands on that indicator (the system's access panel opens, Oribar's popover does not). Click only once the
+    // icon has stayed put for 0.6 s, as a person looks at where the icon is before clicking it.
+    var settledStatusItem = findStatusItem()
+    var statusItemStableSince = Date()
+    let statusItemSettleDeadline = Date().addingTimeInterval(5)
+    while Date().timeIntervalSince(statusItemStableSince) < 0.6 {
+        guard Date() < statusItemSettleDeadline else {
+            fail("Oribar's menu bar icon kept moving for 5 s; cannot click it reliably")
+        }
+        usleep(50_000)
+        let next = findStatusItem()
+        if next?.1 != settledStatusItem?.1 { statusItemStableSince = Date() }
+        settledStatusItem = next
+    }
+    if let statusBtn = settledStatusItem {
         let center = CGPoint(x: statusBtn.1.midX, y: statusBtn.1.midY)
         let sysWide = AXUIElementCreateSystemWide()
         var hitElem: AXUIElement?
@@ -801,6 +820,46 @@ if let wins = axVal(appAX, kAXWindowsAttribute) as? [AXUIElement],
     print("PASS: Settings Permissions rendered non-empty")
     let sh2 = captureScreen("02_settings_permissions.png", caption: "设置窗口与权限状态非空渲染")
     recordStep("打开设置并校验权限标签渲染", start: s2Start, detail: "权限页标签可见，非空白窗口", screenshot: sh2)
+
+    // BUG-O40: the Launch at Login switch must match what macOS will do at login. Oribar records macOS's answer
+    // (SMAppService status) in login-item.json at launch and on every flip; reading it needs no permission, unlike
+    // `sfltool dumpbtm`, which asks for an administrator on some Macs. Read-only: the switch is not clicked (that
+    // would rewrite config.json/plist and raise a "Login Items Added" banner mid-run).
+    let s2LoginStart = Date()
+    guard joined.contains("Launch at Login") || joined.contains("开机启动") else {
+        fail("Settings General tab missing the Launch at Login row: \(joined)")
+    }
+    let supportDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/Oribar")
+    guard let configData = try? Data(contentsOf: supportDir.appendingPathComponent("config.json")),
+          let configJSON = try? JSONSerialization.jsonObject(with: configData) as? [String: Any],
+          let wantsLaunchAtLogin = configJSON["launchAtLogin"] as? Bool else {
+        fail("cannot read launchAtLogin from \(supportDir.path)/config.json")
+    }
+    let loginRecordURL = supportDir.appendingPathComponent("login-item.json")
+    guard let recordData = try? Data(contentsOf: loginRecordURL),
+          let record = try? JSONSerialization.jsonObject(with: recordData) as? [String: Any],
+          let systemStatus = record["systemStatus"] as? String,
+          let recordedPath = record["bundlePath"] as? String,
+          let updatedAtText = record["updatedAt"] as? String,
+          let updatedAt = ISO8601DateFormatter().date(from: updatedAtText) else {
+        fail("BUG-O40: Oribar did not record its login-item status at launch (\(loginRecordURL.path) missing or unreadable)")
+    }
+    if let launched = NSRunningApplication(processIdentifier: pid)?.launchDate, updatedAt < launched.addingTimeInterval(-2) {
+        fail("BUG-O40: login-item.json is older than this Oribar process (updated \(updatedAtText), launched \(launched))")
+    }
+    guard recordedPath == "/Applications/Oribar.app" else {
+        fail("BUG-O40: login-item.json describes \(recordedPath), not /Applications/Oribar.app")
+    }
+    guard (systemStatus == "enabled") == wantsLaunchAtLogin else {
+        fail("BUG-O40: Launch at Login is \(wantsLaunchAtLogin ? "ON" : "OFF") in config.json but macOS reports login item status '\(systemStatus)'")
+    }
+    print("PASS: Launch at Login \(wantsLaunchAtLogin ? "ON" : "OFF") matches macOS login item status '\(systemStatus)'")
+    recordStep(
+        "开机启动开关与系统登录项一致",
+        start: s2LoginStart,
+        detail: "config.json launchAtLogin=\(wantsLaunchAtLogin)，login-item.json systemStatus=\(systemStatus)（\(recordedPath)，\(updatedAtText)）",
+        screenshot: sh2
+    )
 
     // Off-center click Snippets tab
     let s2bStart = Date()

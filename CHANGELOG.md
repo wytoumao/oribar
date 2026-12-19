@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 - **Double-clicking a clipboard row no longer leaves you to press ⌘V yourself without saying why.** Double-click, Return and ⌘1–9 paste the row straight into the app you opened the clipboard from, which macOS only allows once Oribar has the Accessibility permission. Without it Oribar used to copy the row and stay silent. It now asks macOS for the permission (once per launch) and shows a message that the row was copied and how to allow direct paste.
 - **Settings › Permissions pills announce their state.** VoiceOver now reads "Granted" / "Not granted"; before, only the icon color showed it.
+- **Launch at Login now works.** The switch in Settings → General used to only remember your choice; Oribar now adds itself to macOS's login items (System Settings › General › Login Items) when it is on, and removes itself when it is off. If you already had the switch on, Oribar registers itself the next time it starts. If you remove Oribar from Login Items in System Settings, the switch follows. It only takes effect for Oribar installed in an Applications folder.
 
 ## [1.0.4] - 2026-12-19
 
