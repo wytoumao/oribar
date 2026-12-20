@@ -1353,8 +1353,10 @@ extension OribarAppIntegrationTests {
             #expect(!fieldIsDragRegion, "search field must not act as a drag region")
         }
 
-        // User grabs the empty leading edge of the search header and drags it (+80, -40).
-        let before = panel.frame.origin
+        // User presses the empty leading edge of the search header and drags it (+80, -40). The window move itself
+        // is the WindowServer's (BUG-O42) and only real pointer input drives it, so it is checked with real events in
+        // `launcherHeaderDragFollowsRealPointerWithoutFrameLag` and the live E2E; here the press/drag/release must
+        // keep the Launcher open with the search field focused.
         let delta = CGSize(width: 80, height: -40)
         try Self.appSendMouse(.leftMouseDown, at: grab, in: panel)
         for step in 1...4 {
@@ -1366,10 +1368,6 @@ extension OribarAppIntegrationTests {
 
         let observed28: Bool = fx.controller.isVisible
         #expect(observed28, "BUG-O35: Launcher closed while its header was dragged")
-        let observed29: Bool = abs(panel.frame.origin.x - (before.x + delta.width)) < 0.5
-        #expect(observed29, "BUG-O35: Launcher did not follow the header drag horizontally (moved \(panel.frame.origin.x - before.x) pt, expected \(delta.width))")
-        let observed30: Bool = abs(panel.frame.origin.y - (before.y + delta.height)) < 0.5
-        #expect(observed30, "BUG-O35: Launcher did not follow the header drag vertically (moved \(panel.frame.origin.y - before.y) pt, expected \(delta.height))")
 
         // Search focus survives the drag and typing still lands in the query.
         let observed31: Bool = panel.firstResponder is NSTextView
@@ -1509,7 +1507,6 @@ extension OribarAppIntegrationTests {
         let screen = try #require(panel.screen ?? NSScreen.main)
         let atCenter: Bool = abs(panel.frame.midX - screen.visibleFrame.midX) <= 8
         #expect(atCenter, "precondition: the Launcher opens horizontally centered, inside the 8 pt guide threshold")
-        panel.dragGuidesEnabled = true
         let baseline = Self.onScreenGuideWindowNumbers()
 
         /// Press, drag downward in steps, look at the screen while the button is still held, release, look again.
@@ -1552,45 +1549,5 @@ extension OribarAppIntegrationTests {
         #expect(emptyGuideGone, "BUG-O37: the alignment guide from an in-window drag is still on screen after mouse release")
         let windowDidNotMove: Bool = panel.frame.origin == origin
         #expect(windowDidNotMove, "BUG-O37: an in-window drag nudged the Launcher window by snapping it (start \(origin), after row drag \(afterRowDrag), end \(panel.frame.origin))")
-    }
-
-    @Test @MainActor
-    func alignmentGuidesShowWhileTheWindowIsMovedNearCenter() async throws {
-        let env = try RegressionIsolatedTestEnv.make()
-        let fx = try await Self.mountPointerLauncher(env: env)
-        defer {
-            fx.controller.hide()
-            env.cleanup()
-        }
-        let panel = fx.panel
-        panel.dragGuidesEnabled = true
-        let start = panel.frame.origin
-        let grab = NSPoint(x: 6, y: panel.frame.height - LauncherGeometry.searchBarHeight / 2)
-        let baseline = Self.onScreenGuideWindowNumbers()
-        func newGuides() -> Int { Self.onScreenGuideWindowNumbers().subtracting(baseline).count }
-        /// Window coordinates that put the pointer `offset` away from where it grabbed the window.
-        func pointer(offsetFromStart offset: CGSize) -> NSPoint {
-            NSPoint(x: grab.x + start.x + offset.width - panel.frame.origin.x, y: grab.y + start.y + offset.height - panel.frame.origin.y)
-        }
-
-        try Self.appSendMouse(.leftMouseDown, at: grab, in: panel)
-        // Far from the center: the window moves, no guide.
-        try Self.appSendMouse(.leftMouseDragged, at: pointer(offsetFromStart: CGSize(width: 120, height: -40)), in: panel)
-        try await Self.pumpMainRunLoop(seconds: 0.2)
-        let movedFar: Bool = abs(panel.frame.origin.x - (start.x + 120)) < 0.5
-        #expect(movedFar, "precondition: the header drag moves the window (moved \(panel.frame.origin.x - start.x) pt)")
-        let farGuides = newGuides()
-        #expect(farGuides == 0, "BUG-O37: a guide is shown although the window is 120 pt from center")
-        // Back to within 8 pt of the horizontal center: guide on screen, window snapped to center.
-        try Self.appSendMouse(.leftMouseDragged, at: pointer(offsetFromStart: CGSize(width: 4, height: -40)), in: panel)
-        try await Self.pumpMainRunLoop(seconds: 0.2)
-        let nearGuides = newGuides()
-        #expect(nearGuides == 1, "BUG-O37: moving the window near center shows \(nearGuides) guide window(s), expected 1")
-        let snapped: Bool = abs(panel.frame.origin.x - start.x) < 0.5
-        #expect(snapped, "BUG-O37: the window did not snap to center (off by \(panel.frame.origin.x - start.x) pt)")
-        try Self.appSendMouse(.leftMouseUp, at: pointer(offsetFromStart: CGSize(width: 4, height: -40)), in: panel)
-        try await Self.pumpMainRunLoop(seconds: 0.2)
-        let afterRelease = newGuides()
-        #expect(afterRelease == 0, "BUG-O37: the alignment guide stays on screen after the window is released")
     }
 }

@@ -337,7 +337,7 @@ bugs:
     test_cmd: "./scripts/verify_replay_swift_test.sh alignmentGuides"
     expected_failure_pattern: "BUG-O37: dragging a file row put [0-9]+ full-screen alignment guide window"
     user_input: "Open Launcher (centered); press on a file row or an empty part of the list and drag; then drag the header so the window passes near the screen center"
-    expected_output: "No guide for drags that leave the window where it is; a guide (with snap) only while the window itself is moved near center, gone on release"
+    expected_output: "No guide for drags that leave the window where it is; a guide (with snap) only while the window itself is moved near center, gone on release (the near-center guide and snap were later removed, see BUG-O41)"
 
   - id: BUG-O38
     title: "Menu-bar menu opens with its top cut off above the screen (popover placed for AppKit's 320x320 default, then grown upward)"
@@ -371,3 +371,36 @@ bugs:
     expected_failure_pattern: "BUG-O40: launching with Launch at Login ON did not register Oribar as a login item"
     user_input: "Turn on Settings → General → Launch at Login (or launch Oribar with a config that already has it ON), then log out and back in; turn it off again"
     expected_output: "Oribar is on macOS's login list (System Settings › General › Login Items; SMAppService status enabled, recorded in login-item.json) and opens at login; turning the switch off removes it"
+
+  - id: BUG-O41
+    title: "Dragging the Launcher by its header draws thin cyan full-screen guide lines through the screen center (vertical at once, since the Launcher opens centered; horizontal near mid-height) and snaps the window to center"
+    buggy_commit: 13db11d999175df4762d44d91acef202bd7efbfe
+    fix_commit: 46aa34c
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh launcherHeaderDragNearScreenCenterDrawsNoGuideLineAndDoesNotSnap"
+    expected_failure_pattern: "BUG-O41: dragging the Launcher header near the screen center put"
+    user_input: "Open the Launcher (it opens horizontally centered), press on the empty leading edge of the search header and drag it around, passing near the middle of the screen"
+    expected_output: "No line is drawn anywhere on the screen during or after the drag, and the window stays exactly under the pointer (no jump toward the center)"
+
+  - id: BUG-O42
+    title: "Dragging the Launcher by its header looks low-frame-rate - the app moves the window itself on each mouse event, so it lands a display frame (about 17 ms at 60 Hz) behind the pointer"
+    buggy_commit: 13db11d999175df4762d44d91acef202bd7efbfe
+    fix_commit: 46aa34c
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh launcherHeaderDragLeavesTheMoveToTheWindowServer"
+    expected_failure_pattern: "BUG-O42: the Launcher header drag moved the window from inside the app"
+    user_input: "Open the Launcher, press on the empty leading edge of the search header and drag it quickly in circles"
+    expected_output: "The window is moved by the WindowServer and stays glued to the pointer (live E2E measures pointer-to-window latency at median 8 ms or less and p90 14 ms or less, versus about 17 ms and 25 ms before)"
+
+  - id: BUG-O43
+    title: "Esc does not close the Launcher while its header drag is held - the WindowServer owns that drag and drops key events instead of passing them to the app"
+    buggy_commit: 3693e27f776fba7458d1511fdda6d141da655536
+    fix_commit: cf9e0b8
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh escPressedWhileTheWindowServerHoldsTheLauncherHeaderDragHidesTheLauncher"
+    expected_failure_pattern: "BUG-O43: Esc pressed while the WindowServer held the Launcher header drag did not hide the Launcher"
+    user_input: "Open the Launcher, press on the empty leading edge of the search header, drag it a little and, still holding the button, press Esc; keep dragging, then release"
+    expected_output: "The Launcher hides on the Esc press while the button is still held and stays hidden through the rest of the drag and after the release (live E2E step 4c3; before, the Esc was dropped and the Launcher stayed open even after the release)"

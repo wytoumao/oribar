@@ -420,7 +420,7 @@
 ### S12 · Oribar Settings 全部 8 个 Tab（`SettingsWindowController`，`SettingsViews.swift`）
 
 **真实控件**：
-- **General**：`Launch Hotkey`（录制按钮 + 预设）、`Screenshot Hotkey`、`All Hotkeys →`、`Launch at Login`、`Permissions`（`Accessibility` / `Screen Recording` / `Full Disk Access` 药丸，点击打开系统设置）、`Force English IME`、`Hide Menubar Icon`、`Alignment Drag Guides`、`Retain Query (sec)`、`Auto-Grab Clipboard (s)`、`Language`、`Config Backup`：`Export .oriconfs` / `Import .oriconfs`。
+- **General**：`Launch Hotkey`（录制按钮 + 预设）、`Screenshot Hotkey`、`All Hotkeys →`、`Launch at Login`、`Permissions`（`Accessibility` / `Screen Recording` / `Full Disk Access` 药丸，点击打开系统设置）、`Force English IME`、`Hide Menubar Icon`、`Retain Query (sec)`、`Auto-Grab Clipboard (s)`、`Language`、`Config Backup`：`Export .oriconfs` / `Import .oriconfs`。
 - **Search**：子侧栏 `Document Search` / `App Search` / `Search Exclusions`（**默认停在第 3 项**）；`Default Search Mode`（Apps First / Documents First / Hybrid）、`Max Results`、`Bookmark Direct Search`、`Open Tab Direct Search`、`Indexed File Scopes`、`Fuzzy App Search`、`Application Search Paths (N)`、`Exclude by Path / Suffix / Folder Name`。
 - **Hotkeys**：搜索 `Search apps, extensions, files, folders & aliases…`；表头 `Name / Category / Alias / Open/Run / Enter Ext`；`Global Feature Hotkeys`（Launch Search、Screenshot & Annotate、Screen Recording、Toggle Drag Shelf、Clipboard History、OCR / QR、Screenshot Translate、Input Translate、New Snippet、GPT AI Chat、Quick Notes、App Menu Search）；录制状态 `Press keys… (Esc)`。
 - **Clipboard**：`Clipboard Hotkey`、`Default View Mode`、`Capacity Limit`（500/1000/2000/Unlimited）、`Retention Days`（只读）、`Default Paste Plain Text`、`Preserve Filter`、`Single-Click Paste`、`Ignored Apps`（只读列表，**没有增删**）。

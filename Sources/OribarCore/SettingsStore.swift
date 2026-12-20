@@ -223,7 +223,6 @@ public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var hideMenubarIcon: Bool
     public var retainQuerySeconds: Int
     public var autoGrabClipboardSeconds: Int
-    public var showDragGuides: Bool
     public var preferredLanguage: String
 
     // Search
@@ -331,7 +330,6 @@ public struct SettingsSnapshot: Codable, Hashable, Sendable {
         hideMenubarIcon: Bool,
         retainQuerySeconds: Int,
         autoGrabClipboardSeconds: Int,
-        showDragGuides: Bool,
         preferredLanguage: String,
         searchMode: SearchMode,
         appSearchPaths: [String],
@@ -401,7 +399,6 @@ public struct SettingsSnapshot: Codable, Hashable, Sendable {
         self.hideMenubarIcon = hideMenubarIcon
         self.retainQuerySeconds = retainQuerySeconds
         self.autoGrabClipboardSeconds = autoGrabClipboardSeconds
-        self.showDragGuides = showDragGuides
         self.preferredLanguage = preferredLanguage
         self.searchMode = searchMode
         self.appSearchPaths = appSearchPaths
@@ -496,7 +493,6 @@ public struct SettingsSnapshot: Codable, Hashable, Sendable {
         self.hideMenubarIcon = try container.decodeIfPresent(Bool.self, forKey: .hideMenubarIcon) ?? d.hideMenubarIcon
         self.retainQuerySeconds = try container.decodeIfPresent(Int.self, forKey: .retainQuerySeconds) ?? d.retainQuerySeconds
         self.autoGrabClipboardSeconds = try container.decodeIfPresent(Int.self, forKey: .autoGrabClipboardSeconds) ?? d.autoGrabClipboardSeconds
-        self.showDragGuides = try container.decodeIfPresent(Bool.self, forKey: .showDragGuides) ?? d.showDragGuides
         self.preferredLanguage = try container.decodeIfPresent(String.self, forKey: .preferredLanguage) ?? d.preferredLanguage
 
         self.searchMode = try container.decodeIfPresent(SearchMode.self, forKey: .searchMode) ?? d.searchMode
@@ -591,7 +587,6 @@ public struct SettingsSnapshot: Codable, Hashable, Sendable {
             hideMenubarIcon: false,
             retainQuerySeconds: 20,
             autoGrabClipboardSeconds: 3,
-            showDragGuides: true,
             preferredLanguage: "en",
             searchMode: .hybrid,
             appSearchPaths: defaultAppSearchPaths,

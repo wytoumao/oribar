@@ -1401,6 +1401,12 @@ public final class LauncherPanelController {
             p = OribarFloatingPanel(contentRect: targetFrame, level: .popUpMenu)
             // Moved only through the header `WindowDragRegion` (BUG-O35): whole-background dragging delays row clicks.
             p.isMovableByWindowBackground = false
+            // The WindowServer moves it with the pointer: an app-driven move trails the cursor by a frame (BUG-O42).
+            p.usesWindowServerDrag = true
+            // While it holds that drag the WindowServer drops key events, so the panel reads Esc from the keyboard.
+            p.onEscapeDuringWindowServerDrag = { [weak self] in
+                self?.handleEscape()
+            }
             p.onUserDragEnded = { [weak self, weak p] in
                 guard let self, let p else { return }
                 self.rememberedFrame = p.frame
@@ -1433,7 +1439,6 @@ public final class LauncherPanelController {
             viewModel.usageMilestone = milestoneProvider()
         }
         p.syncAppearance(isDark: themeManager.tokens.isDark)
-        p.dragGuidesEnabled = settingsStore.snapshot.showDragGuides
         p.makeKeyAndOrderFront(nil)
         p.focusFirstEditableTextField()
         installKeyMonitor()
@@ -1498,21 +1503,26 @@ public final class LauncherPanelController {
         }
     }
 
+    /// Esc / ⌘W, from the key monitor or, while the WindowServer holds a header drag, from the panel's key poll.
+    private func handleEscape() {
+        if viewModel.pendingConfirmationItem != nil {
+            viewModel.pendingConfirmationItem = nil
+            viewModel.pendingConfirmationActionIndex = nil
+        } else if viewModel.isFilterPopoverVisible {
+            // First Esc closes only the filter popover; the next one closes the Launcher (BUG-O34).
+            viewModel.isFilterPopoverVisible = false
+        } else {
+            hide()
+        }
+    }
+
     private func handleKeyDown(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
         // Escape / CMD+W
         if event.keyCode == 53 || (mods == .command && chars == "w") {
-            if viewModel.pendingConfirmationItem != nil {
-                viewModel.pendingConfirmationItem = nil
-                viewModel.pendingConfirmationActionIndex = nil
-            } else if viewModel.isFilterPopoverVisible {
-                // First Esc closes only the filter popover; the next one closes the Launcher (BUG-O34).
-                viewModel.isFilterPopoverVisible = false
-            } else {
-                hide()
-            }
+            handleEscape()
             return true
         }
 

@@ -1182,6 +1182,209 @@ print("PASS: Launcher header drag moved the window by (\(Int(movedDX)), \(Int(mo
 recordStep("启动器搜索栏头部拖动窗口", start: s4cStart, detail: "按住不动 0.45s 窗口不动不关闭；头部拖动后 kCGWindowBounds 位移 (\(Int(movedDX)), \(Int(movedDY))) pt ≥ 30pt；拖动后键入 z 落入搜索框（bd→bdz）；拖回原位后 Esc 关闭", screenshot: sh5c)
 Thread.sleep(forTimeInterval: 0.2)
 
+// 4c2. BUG-O41 / BUG-O42: a real header drag through the screen center draws no full-screen guide line and does not
+// snap, and the window follows the pointer within a few ms (the WindowServer moves it) instead of landing a display
+// frame behind it. Latency = time from posting each leftMouseDragged to the window's kCGWindowBounds changing.
+func launcherWindowIDAndBounds() -> (CGWindowID, CGRect)? {
+    for w in onscreenWindows(forOwnerPID: pid) {
+        guard let dict = w[kCGWindowBounds as String] as? NSDictionary,
+              let b = CGRect(dictionaryRepresentation: dict), b.width >= 740, b.height >= 300,
+              let num = w[kCGWindowNumber as String] as? NSNumber else { continue }
+        return (CGWindowID(num.uint32Value), b)
+    }
+    return nil
+}
+func windowBounds(_ id: CGWindowID) -> CGRect? {
+    var ids: [UnsafeRawPointer?] = [UnsafeRawPointer(bitPattern: UInt(id))]
+    guard let arr = CFArrayCreate(nil, &ids, 1, nil),
+          let desc = CGWindowListCreateDescriptionFromArray(arr) as? [[String: Any]],
+          let dict = desc.first?[kCGWindowBounds as String] as? NSDictionary else { return nil }
+    return CGRect(dictionaryRepresentation: dict)
+}
+func postMouse(_ type: CGEventType, _ pt: CGPoint) {
+    guard let e = CGEvent(mouseEventSource: evSource, mouseType: type, mouseCursorPosition: pt, mouseButton: .left) else { return }
+    e.flags = []
+    e.post(tap: .cghidEventTap)
+}
+/// A WindowServer window drag (performDrag) ignores the first ~9 pt of pointer travel and then catches up in full
+/// (measured: a 8 pt drag moves nothing, a 10 pt drag moves 10 pt). To land a window on an exact spot that may be
+/// only a few points away, leave the start by 80 pt first and then go to the target, all in one press.
+func dragViaDetour(from: CGPoint, to: CGPoint, release: Bool = true) {
+    let via = CGPoint(x: from.x, y: from.y + 80)
+    dragPath(from: from, to: via, steps: 10, stepDelay: 0.016, release: false)
+    for k in 1...12 {
+        let t = CGFloat(k) / 12
+        postMouse(.leftMouseDragged, CGPoint(x: via.x + (to.x - via.x) * t, y: via.y + (to.y - via.y) * t))
+        Thread.sleep(forTimeInterval: 0.016)
+    }
+    if release { releaseMouse(at: to) }
+}
+let s4c2Start = Date()
+openURL("oribar://search?q=bd")
+guard waitUntil(2.0, { launcherWindowBounds() != nil }), let lwPair = launcherWindowIDAndBounds() else {
+    fail("Launcher did not re-open for the drag guide / latency check")
+}
+let (lwID, lbHome) = lwPair
+assertFrontmostOribar()
+Thread.sleep(forTimeInterval: 0.3)
+let primaryH4c2 = NSScreen.screens.first?.frame.height ?? 0
+let screens4c2 = NSScreen.screens.map { s -> (frame: CGRect, visible: CGRect) in
+    let f = s.frame, v = s.visibleFrame
+    return (CGRect(x: f.minX, y: primaryH4c2 - f.maxY, width: f.width, height: f.height),
+            CGRect(x: v.minX, y: primaryH4c2 - v.maxY, width: v.width, height: v.height))
+}
+guard let scr4c2 = screens4c2.first(where: { $0.frame.contains(CGPoint(x: lbHome.midX, y: lbHome.midY)) }) else {
+    sendKey(keyCode: 53)
+    fail("Launcher center \(lbHome) is on no screen")
+}
+func fullScreenOverlays() -> [String] {
+    let dragLevel = Int(CGWindowLevelForKey(.draggingWindow))
+    return onscreenWindows(forOwnerPID: pid).compactMap { w in
+        let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
+        guard layer != dragLevel, let dict = w[kCGWindowBounds as String] as? NSDictionary,
+              let b = CGRect(dictionaryRepresentation: dict),
+              b.width >= scr4c2.frame.width - 1, b.height >= scr4c2.frame.height - 1 else { return nil }
+        return "layer \(layer) \(Int(b.width))x\(Int(b.height))"
+    }
+}
+let homeGrab = CGPoint(x: lbHome.minX + 6, y: lbHome.minY + 30)
+// Window center ends 3 pt right of and below the visible frame's center: inside the old 8 pt snap radius on both axes.
+let toCenter = CGPoint(x: scr4c2.visible.midX + 3 - lbHome.midX, y: scr4c2.visible.midY + 3 - lbHome.midY)
+let centerGrab = CGPoint(x: homeGrab.x + toCenter.x, y: homeGrab.y + toCenter.y)
+var pointerNow = centerGrab
+var buttonHeld = true
+cleanupOnFail = {
+    if buttonHeld { releaseMouse(at: pointerNow) }
+    Thread.sleep(forTimeInterval: 0.2)
+    if let b = launcherWindowBounds() {
+        dragViaDetour(from: CGPoint(x: b.minX + 6, y: b.minY + 30), to: homeGrab)
+        Thread.sleep(forTimeInterval: 0.2)
+    }
+    sendKey(keyCode: 53)
+}
+dragViaDetour(from: homeGrab, to: centerGrab, release: false)
+Thread.sleep(forTimeInterval: 0.3)
+let overlaysMidDrag = fullScreenOverlays()
+if !overlaysMidDrag.isEmpty {
+    fail("BUG-O41: dragging the Launcher header near the screen center put full-screen guide line window(s) on screen: \(overlaysMidDrag)")
+}
+let sh5c2 = captureScreen("05c2_launcher_header_drag_center.png", caption: "按住启动器头部拖到屏幕正中附近（按键未松开）：屏幕上没有参考线")
+releaseMouse(at: centerGrab)
+buttonHeld = false
+Thread.sleep(forTimeInterval: 0.3)
+guard let lbCenter = launcherWindowBounds() else {
+    fail("BUG-O41: the Launcher disappeared after the header drag to the screen center")
+}
+let snapOff = CGPoint(x: lbCenter.minX - (lbHome.minX + toCenter.x), y: lbCenter.minY - (lbHome.minY + toCenter.y))
+if abs(snapOff.x) > 1.5 || abs(snapOff.y) > 1.5 {
+    fail("BUG-O41: the Launcher snapped toward the screen center instead of staying under the pointer (off by \(snapOff.x), \(snapOff.y) pt)")
+}
+let overlaysAfter = fullScreenOverlays()
+if !overlaysAfter.isEmpty {
+    fail("BUG-O41: a full-screen guide line window is still on screen after the drag was released: \(overlaysAfter)")
+}
+// Figure-eight of 240 drag events at 120 Hz (radius 140 x 90 pt) around the center position.
+let latGrab = CGPoint(x: lbCenter.minX + 6, y: lbCenter.minY + 30)
+postMouse(.mouseMoved, latGrab)
+Thread.sleep(forTimeInterval: 0.08)
+postMouse(.leftMouseDown, latGrab)
+buttonHeld = true
+pointerNow = latGrab
+Thread.sleep(forTimeInterval: 0.12)
+let latSteps = 240
+var latencies: [Double] = []
+var lastOrigin = lbCenter.origin
+var overlaysDuringLoop: [String] = []
+for i in 0..<latSteps {
+    let a = Double(i) / 120.0 * 2 * .pi
+    pointerNow = CGPoint(x: latGrab.x + 140 * sin(a), y: latGrab.y + 90 * sin(2 * a))
+    let sent = DispatchTime.now().uptimeNanoseconds
+    postMouse(.leftMouseDragged, pointerNow)
+    while DispatchTime.now().uptimeNanoseconds - sent < 30_000_000 {
+        if let b = windowBounds(lwID), b.origin != lastOrigin {
+            lastOrigin = b.origin
+            latencies.append(Double(DispatchTime.now().uptimeNanoseconds - sent) / 1e6)
+            break
+        }
+        usleep(250)
+    }
+    if i % 60 == 30, overlaysDuringLoop.isEmpty { overlaysDuringLoop = fullScreenOverlays() }
+    let spent = DispatchTime.now().uptimeNanoseconds - sent
+    if spent < 8_333_000 { usleep(useconds_t((8_333_000 - spent) / 1000)) }
+}
+releaseMouse(at: pointerNow)
+buttonHeld = false
+Thread.sleep(forTimeInterval: 0.3)
+let latSorted = latencies.sorted()
+func latPct(_ p: Double) -> Double {
+    latSorted.isEmpty ? .infinity : latSorted[min(latSorted.count - 1, Int(Double(latSorted.count) * p))]
+}
+let latP50 = latPct(0.5), latP90 = latPct(0.9)
+let latSummary = String(format: "median %.1f ms, p90 %.1f ms, max %.1f ms, window moved on %d/%d drag events",
+                        latP50, latP90, latSorted.last ?? .infinity, latencies.count, latSteps)
+print("INFO: Launcher header drag latency (real 120 Hz figure-eight): \(latSummary)")
+if !overlaysDuringLoop.isEmpty {
+    fail("BUG-O41: a full-screen guide line window appeared while the Launcher was dragged around the screen center: \(overlaysDuringLoop)")
+}
+if latP50 > 8 || latP90 > 14 || Double(latencies.count) < Double(latSteps) * 0.9 {
+    fail("BUG-O42: the Launcher trails the pointer during a real header drag: \(latSummary) (limit: median <= 8 ms, p90 <= 14 ms, moved on >= 90% of events)")
+}
+// Put it back where it opened so the remembered session position stays where the user had it.
+guard let lbEnd = launcherWindowBounds() else {
+    fail("BUG-O42: the Launcher disappeared during the fast header drag")
+}
+dragViaDetour(from: CGPoint(x: lbEnd.minX + 6, y: lbEnd.minY + 30), to: homeGrab)
+Thread.sleep(forTimeInterval: 0.25)
+let lbBack = launcherWindowBounds()
+cleanupOnFail = nil
+sendKey(keyCode: 53)
+guard waitUntil(1.0, { launcherWindowBounds() == nil }) else {
+    fail("Launcher did not close on Esc after the drag latency check")
+}
+if let lbBack, abs(lbBack.minX - lbHome.minX) > 1.5 || abs(lbBack.minY - lbHome.minY) > 1.5 {
+    fail("Launcher header drag back to where it opened ended at \(lbBack.origin), not \(lbHome.origin)")
+}
+print("PASS: Launcher header drag through the screen center: no guide line, no snap; \(latSummary)")
+recordStep("启动器头部拖动：无参考线、无吸附、窗口紧跟指针", start: s4c2Start, detail: "真实拖动让窗口中心停在屏幕中心偏 (3,3)pt 处：按住期间和松开后都没有本进程的全屏窗口（参考线），松开后窗口位置 = 指针位移（误差 ≤1.5pt，无吸附）；120Hz 8 字形 \(latSteps) 次拖动事件，事件到 kCGWindowBounds 变化：\(latSummary)（门限 中位 ≤8ms、p90 ≤14ms、≥90% 事件移动）；拖回原位后 Esc 关闭", screenshot: sh5c2)
+Thread.sleep(forTimeInterval: 0.2)
+
+// 4c3. Hiding the Launcher (Esc) while its header drag is still held: the WindowServer owns that move, and the
+// Launcher must stay hidden through the rest of the drag and after the release (no ghost window).
+let s4c3Start = Date()
+openURL("oribar://search?q=bd")
+guard waitUntil(2.0, { launcherWindowBounds() != nil }), let lbHide = launcherWindowBounds() else {
+    fail("Launcher did not re-open for the hide-during-drag check")
+}
+assertFrontmostOribar()
+Thread.sleep(forTimeInterval: 0.3)
+let hideGrab = CGPoint(x: lbHide.minX + 6, y: lbHide.minY + 30)
+var hidePointer = CGPoint(x: hideGrab.x + 60, y: hideGrab.y + 30)
+cleanupOnFail = { releaseMouse(at: hidePointer); Thread.sleep(forTimeInterval: 0.2); sendKey(keyCode: 53) }
+dragPath(from: hideGrab, to: hidePointer, steps: 8, stepDelay: 0.016, release: false)
+Thread.sleep(forTimeInterval: 0.15)
+sendKey(keyCode: 53)
+guard waitUntil(1.0, { launcherWindowBounds() == nil }) else {
+    fail("Esc did not hide the Launcher while its header drag was held")
+}
+for k in 1...8 {
+    hidePointer = CGPoint(x: hideGrab.x + 60 + CGFloat(k) * 10, y: hideGrab.y + 30 + CGFloat(k) * 5)
+    postMouse(.leftMouseDragged, hidePointer)
+    Thread.sleep(forTimeInterval: 0.016)
+}
+let visibleWhileHeld = launcherWindowBounds() != nil
+releaseMouse(at: hidePointer)
+Thread.sleep(forTimeInterval: 0.6)
+let visibleAfterRelease = launcherWindowBounds()
+let sh5c3 = captureScreen("05c3_launcher_hidden_mid_drag.png", caption: "头部拖动按住时按 Esc 隐藏启动器，继续拖动并松开后启动器不再出现")
+cleanupOnFail = nil
+if visibleWhileHeld || visibleAfterRelease != nil {
+    if visibleAfterRelease != nil { sendKey(keyCode: 53) }
+    fail("Launcher came back on screen after it was hidden mid header drag (while held: \(visibleWhileHeld), after release: \(visibleAfterRelease.map { "\($0)" } ?? "no"))")
+}
+print("PASS: Launcher hidden mid header drag stays hidden through the rest of the drag and after the release")
+recordStep("启动器头部拖动途中隐藏：松开后不复现", start: s4c3Start, detail: "按住头部拖动 60pt 后按 Esc，启动器隐藏；继续拖 8 次并松开，按住期间与松开 0.6s 后 kCGWindowList 都没有启动器窗口", screenshot: sh5c3)
+Thread.sleep(forTimeInterval: 0.2)
+
 // 4d. BUG-O36: dragging a file row keeps the Launcher visible mid-drag; Esc cancels the drag (no drop anywhere)
 let s4dStart = Date()
 let dragProbeDir = (CommandLine.arguments.count > 4 ? CommandLine.arguments[4] : NSTemporaryDirectory()) + "/oribar_e2e_drag_probe_dir"

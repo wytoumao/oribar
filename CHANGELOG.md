@@ -4,6 +4,12 @@ All notable changes to **Oribar（折羽）** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.6] - 2026-12-20
+
+### Fixed
+- **No more lines across the screen while you move a window.** Dragging the Launcher (or the clipboard) drew thin cyan guide lines through the middle of the screen, a vertical one right away because the Launcher opens centered. It also pulled the window to the center when you got close. The guides and the snapping are gone, and so is the Settings › General › Alignment Drag Guides switch.
+- **Moving the Launcher is smooth now.** Oribar used to move the window itself after each mouse event, so it landed one screen refresh behind the pointer and the drag looked choppy. macOS now moves the window with the pointer. On a 60 Hz display, the delay from pointer to window dropped from about 17 ms (median) and 19–25 ms (p90) to 2.5 ms and 6 ms. The window starts following once the pointer has moved about 9 pt, then catches up and stays under it.
+
 ## [1.0.5] - 2026-12-19
 
 ### Fixed

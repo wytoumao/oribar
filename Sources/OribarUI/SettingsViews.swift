@@ -561,9 +561,6 @@ public struct SettingsRootView: View {
                 settingRow(OribarL10n.pick(en: "Hide Menubar Icon:", zh: "隐藏菜单栏图标:", language: lang)) {
                     OribarSwitchToggle(isOn: binding(\.hideMenubarIcon), tint: tokens.accent.swiftUIColor)
                 }
-                settingRow(OribarL10n.pick(en: "Alignment Drag Guides:", zh: "窗口拖拽对齐参考线:", language: lang)) {
-                    OribarSwitchToggle(isOn: binding(\.showDragGuides), tint: tokens.accent.swiftUIColor)
-                }
                 settingRow(OribarL10n.pick(en: "Retain Query (sec):", zh: "保留搜索内容 (秒):", language: lang)) {
                     let unit = OribarL10n.pick(en: "s", zh: "秒", language: lang)
                     let options = [0, 10, 20, 30, 60].map { "\($0) \(unit)" }
@@ -1863,7 +1860,7 @@ public struct SettingsRootView: View {
                         HStack(spacing: 8) {
                             Text("Oribar（折羽）")
                                 .font(.system(size: 16, weight: .bold))
-                            Text("v1.0.5")
+                            Text("v1.0.6")
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
