@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [1.0.6] - 2026-12-20
 
+### Changed
+- **The DMG is signed with a different self-signed certificate.** macOS identifies apps by their certificate, so after upgrading from 1.0.4 or earlier you need to grant Accessibility and Screen Recording again (remove the old Oribar entry in System Settings › Privacy & Security, or run `tccutil reset Accessibility io.oribar.app` and `tccutil reset ScreenCapture io.oribar.app`), and click "Always Allow" the first time Keychain asks about Oribar's Vault or AI keys. Settings, history and Vault data are kept. Later releases keep this certificate.
+
 ### Fixed
 - **No more lines across the screen while you move a window.** Dragging the Launcher (or the clipboard) drew thin cyan guide lines through the middle of the screen, a vertical one right away because the Launcher opens centered. It also pulled the window to the center when you got close. The guides and the snapping are gone, and so is the Settings › General › Alignment Drag Guides switch.
 - **Moving the Launcher is smooth now.** Oribar used to move the window itself after each mouse event, so it landed one screen refresh behind the pointer and the drag looked choppy. macOS now moves the window with the pointer. On a 60 Hz display, the delay from pointer to window dropped from about 17 ms (median) and 19–25 ms (p90) to 2.5 ms and 6 ms. The window starts following once the pointer has moved about 9 pt, then catches up and stays under it.
