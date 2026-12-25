@@ -133,30 +133,41 @@ struct DevToolsAndSystemCommandTests {
         #expect(IPLookupTool.classifyIP("8.8.8.8") == "Public IPv4")
     }
 
-    @Test("Public IP & Geolocation lookup decodes GeoIP and falls back cleanly offline")
+    @Test("Public IP & Geolocation lookup decodes GeoIP over https and says why when it fails")
     func publicIPGeoLookup() async {
         struct MockGeoTransport: HTTPTransport {
-            let shouldFail: Bool
+            var status = 200
+            var json = #"{"ip":"8.8.8.8","success":true,"country":"United States","region":"California","city":"San Jose","connection":{"asn":15169,"org":"Google LLC","isp":"Google LLC"}}"#
+            var isOffline = false
             func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-                if shouldFail { throw URLError(.notConnectedToInternet) }
-                let json = #"{"status":"success","country":"United States","regionName":"California","city":"Mountain View","isp":"Google LLC","org":"Google","as":"AS15169 Google LLC","query":"8.8.8.8"}"#
-                let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-                return (Data(json.utf8), resp)
+                #expect(request.url?.absoluteString.hasPrefix("https://ipwho.is/8.8.8.8?") == true)
+                if isOffline { throw URLError(.notConnectedToInternet) }
+                return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
             }
             func bytes(for request: URLRequest) async throws -> (AsyncThrowingStream<String, Error>, HTTPURLResponse) {
                 throw HTTPTransportError.invalidResponse
             }
         }
 
-        let online = await IPLookupTool.lookupPublicIP(targetIP: "8.8.8.8", transport: MockGeoTransport(shouldFail: false))
+        let online = await IPLookupTool.lookupPublicIP(targetIP: "8.8.8.8", transport: MockGeoTransport())
         #expect(!online.isOfflineFallback)
         #expect(online.ip == "8.8.8.8")
-        #expect(online.city == "Mountain View")
+        #expect(online.locationSummary == "San Jose, California, United States")
         #expect(online.isp == "Google LLC")
+        #expect(online.asn == "AS15169")
 
-        let offline = await IPLookupTool.lookupPublicIP(targetIP: "8.8.8.8", transport: MockGeoTransport(shouldFail: true))
-        #expect(offline.isOfflineFallback)
-        #expect(offline.ip == "8.8.8.8")
+        let failures: [(MockGeoTransport, String)] = [
+            (MockGeoTransport(isOffline: true), "Offline ("),
+            (MockGeoTransport(status: 429, json: #"{"success":false,"message":"Rate limit exceeded"}"#), "Rate limit exceeded"),
+            (MockGeoTransport(json: #"{"ip":"8.8.8.8","success":false,"message":"Reserved range"}"#), "Reserved range"),
+            (MockGeoTransport(status: 502, json: "<html>Bad gateway</html>"), "Lookup HTTP 502")
+        ]
+        for (transport, note) in failures {
+            let failed = await IPLookupTool.lookupPublicIP(targetIP: "8.8.8.8", transport: transport)
+            #expect(failed.isOfflineFallback)
+            #expect(failed.ip == "8.8.8.8")
+            #expect(failed.locationSummary.hasPrefix(note), "\(failed.locationSummary)")
+        }
     }
 
     @Test("Kill Process lists live processes and safely terminates a spawned test child process")

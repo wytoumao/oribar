@@ -55,7 +55,7 @@ oribar/
 All test suites use Apple's **Swift Testing** framework (`import Testing`, `@Suite`, `@Test`, `#expect`, `#require`) so builds remain compatible with Command Line Tools without requiring Xcode:
 
 ```bash
-# Run the static guard + full Swift test suite (190 tests across 6 modules)
+# Run the static guard + full Swift test suite
 ./scripts/verify_static.sh
 
 # Run tests for a specific module

@@ -687,6 +687,9 @@ func recordSystemDialogs() {
     try? report.write(toFile: tmpDir.appendingPathComponent("dialogs_at_failure.txt"), atomically: true, encoding: .utf8)
 }
 
+/// Why a step could not be checked on this Mac right now; any entry makes the whole run BLOCKED, never PASS.
+var blockedReasons: [String] = []
+
 /// Undoes what a step wrote to the user's data (e.g. the paste step's marker rows) when that step fails midway.
 var cleanupOnFail: (() -> Void)?
 
@@ -717,14 +720,18 @@ if let extras = axVal(appAX, kAXExtrasMenuBarAttribute) {
     }
     // The first Accessibility call to Oribar makes macOS show its "<tool> Accessing Oribar" indicator in the menu
     // bar, which slides Oribar's status item sideways about 0.1 s later. A click at the frame read before the slide
-    // lands on that indicator (the system's access panel opens, Oribar's popover does not). Click only once the
-    // icon has stayed put for 0.6 s, as a person looks at where the icon is before clicking it.
+    // lands on that indicator (the system's access panel opens, Oribar's popover does not). At the same moment macOS
+    // replaces the status item with a new one and leaves the old copy on screen for another 0.70-0.79 s ("Releasing
+    // kept-alive status item" in MenuBarAgent's log): a click in that time hits a dead picture of the icon and nothing
+    // opens. Waiting 0.6 s put the click within 40 ms of that release: the 8 clicks before it (2026-12-22 and -25) opened
+    // nothing, the 2 after it did. So click only once the icon has stayed put for 2 s, as a person looks at where the
+    // icon is before clicking it.
     var settledStatusItem = findStatusItem()
     var statusItemStableSince = Date()
-    let statusItemSettleDeadline = Date().addingTimeInterval(5)
-    while Date().timeIntervalSince(statusItemStableSince) < 0.6 {
+    let statusItemSettleDeadline = Date().addingTimeInterval(8)
+    while Date().timeIntervalSince(statusItemStableSince) < 2 {
         guard Date() < statusItemSettleDeadline else {
-            fail("Oribar's menu bar icon kept moving for 5 s; cannot click it reliably")
+            fail("Oribar's menu bar icon kept moving for 8 s; cannot click it reliably")
         }
         usleep(50_000)
         let next = findStatusItem()
@@ -752,7 +759,11 @@ if let extras = axVal(appAX, kAXExtrasMenuBarAttribute) {
 
         triggerStatusItem()
         guard waitUntil(1.5, { onscreenWindows(forOwnerPID: pid).contains(where: { ($0[kCGWindowBounds as String] as? [String: Any])?["Height"] as? Double ?? 0 > 120 }) }) else {
-            fail("Menu Bar popover did not appear on click")
+            // The step has failed whatever comes now; a second click only tells a lost click from a broken popover.
+            let hitName = NSRunningApplication(processIdentifier: hitPid)?.localizedName ?? "pid \(hitPid)"
+            triggerStatusItem()
+            let second = waitUntil(1.5, { onscreenWindows(forOwnerPID: pid).contains(where: { ($0[kCGWindowBounds as String] as? [String: Any])?["Height"] as? Double ?? 0 > 120 }) })
+            fail("Menu Bar popover did not appear on click (icon at \(statusBtn.1), under the pointer: \(hitName); a second click \(second ? "opened it, so the first one was lost" : "did not open it either"))")
         }
         Thread.sleep(forTimeInterval: 0.12)
         let sh1 = captureScreen("01_menubar_popover.png", caption: "菜单栏图标点击弹出 Popover")
@@ -1096,6 +1107,67 @@ func launcherNeutralPoint(_ winFrame: CGRect) -> CGPoint? {
         }
     }
     return nil
+}
+
+// 4a. IP lookup by keyboard (BUG-O44 / BUG-O45 / BUG-O46). It asks the real service, twice per run, because only that
+// shows when the service turns Oribar away: BUG-O44 passed every test that had a fake network. Two well-known public
+// addresses are looked up, never this Mac's own.
+let s4aStart = Date()
+let s4aName = "启动器查 IP 归属地：ip 地址 + Tab，再键入另一个地址"
+enum IPAnswer {
+    case found
+    case unreachable(String)
+    case missing([String])
+}
+/// Waits for the network number of the address, which only an answered lookup shows.
+func waitForIPAnswer(_ networkNumber: String) -> IPAnswer {
+    let notReached = ["Offline (", "Rate limit", "Lookup HTTP 429", "Lookup HTTP 5"]
+    var texts: [(String, CGRect)] = []
+    var note: String?
+    let found = waitUntil(8.0, pollInterval: 0.1) {
+        texts = []
+        if let win = launcherAXWindow() { collectAXTexts(win, out: &texts) }
+        note = texts.first(where: { t in notReached.contains(where: { t.0.contains($0) }) })?.0
+        return note != nil || texts.contains(where: { $0.0.contains(networkNumber) })
+    }
+    if let note { return .unreachable(note) }
+    return found ? .found : .missing(texts.map(\.0))
+}
+openURL("oribar://search?q=ip%208.8.8.8")
+guard waitUntil(2.0, { launcherAXWindow().map { axTextsContain($0, ["IP Lookup: 8.8.8.8"]) } ?? false }) else {
+    fail("G-IP: typing `ip 8.8.8.8` did not offer to look it up")
+}
+assertFrontmostOribar()
+Thread.sleep(forTimeInterval: 0.3)
+sendKey(keyCode: 48) // Tab
+var s4aAnswer = waitForIPAnswer("AS15169")
+if case .missing(let shown) = s4aAnswer {
+    fail("BUG-O44 / BUG-O45: `ip 8.8.8.8` + Tab did not show where 8.8.8.8 is: \(shown)")
+}
+if case .found = s4aAnswer {
+    sendUnicode("1.1.1.1", delayUs: 40_000)
+    s4aAnswer = waitForIPAnswer("AS13335")
+    if case .missing(let shown) = s4aAnswer {
+        fail("BUG-O46: typing 1.1.1.1 after Tab did not look it up: \(shown)")
+    }
+}
+if case .unreachable(let note) = s4aAnswer {
+    let reason = "IP 归属地查询没能连上 ipwho.is（启动器显示：\(note)），无法验证。请确认网络正常后重跑。"
+    print("BLOCKED: \(s4aName): \(reason)")
+    blockedReasons.append(reason)
+    recordStep(s4aName, status: "BLOCKED", start: s4aStart, detail: reason, screenshot: "")
+} else {
+    let sh5a = captureScreen("05a_launcher_ip_lookup.png", caption: "ip 8.8.8.8 按 Tab 查到归属地后，直接键入 1.1.1.1 查到另一个地址")
+    sendKey(keyCode: 48, flags: .maskShift) // Shift+Tab
+    guard waitUntil(1.0, { launcherAXWindow().map { !axTextsContain($0, ["IP Lookup:", "AS13335"]) } ?? false }) else {
+        fail("G-IP: Shift+Tab did not leave the IP lookup")
+    }
+    print("PASS: IP lookup: Tab finds 8.8.8.8, typing 1.1.1.1 looks that up, Shift+Tab leaves")
+    recordStep(s4aName, start: s4aStart, detail: "ip 8.8.8.8 + Tab 显示 AS15169；接着键入 1.1.1.1 显示 AS13335；Shift+Tab 退回普通搜索。真实请求 2 次，费用 US$0", screenshot: sh5a)
+}
+sendKey(keyCode: 53)
+guard waitUntil(1.0, { launcherWindowBounds() == nil }) else {
+    fail("Launcher did not close on Esc after the IP lookup")
 }
 
 // 4b. BUG-O34: filter popover closes on an outside click and on Esc (Esc closes the popover first, not the Launcher)
@@ -1679,7 +1751,6 @@ Thread.sleep(forTimeInterval: 0.2)
 // Zero pollution: the only clipboard rows touched are two UUID-tagged marker rows this step writes, deleted again
 // through their own context-menu "Delete" (never ⌘⌫ / Clear). The pasteboard must still equal the run's baseline
 // when the step starts; the shell restores it afterwards while Oribar is not running, so it is never re-recorded.
-var blockedReasons: [String] = []
 let s10Start = Date()
 let s10Name = "剪贴板双击第 2 行直接粘贴进来源 App 的输入框 (BUG-O39)"
 let runTmpDir = CommandLine.arguments[4]

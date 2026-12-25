@@ -838,65 +838,62 @@ public enum IPLookupTool {
         return interfaces.first?.address
     }
 
-    /// Queries public IP and geolocation via `ip-api.com` with graceful offline fallback.
+    /// Asks `ipwho.is` where a public address is, or this Mac's own public address when `targetIP` is empty.
+    /// Incomplete, private and local addresses are answered here and never sent. When the lookup fails, `ip` is only
+    /// what was asked for: never a guess, such as this Mac's address on the local network (BUG-O44).
     public static func lookupPublicIP(
         targetIP: String? = nil,
         transport: HTTPTransport = URLSessionHTTPTransport.shared
     ) async -> IPGeolocationInfo {
-        let cleaned = targetIP?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pathPart = (cleaned?.isEmpty == false) ? cleaned! : ""
-        let urlString = "https://ip-api.com/json/\(pathPart)?fields=status,message,country,regionName,city,isp,org,as,query"
-        guard let url = URL(string: urlString) else {
-            return IPGeolocationInfo(ip: cleaned ?? "", isOfflineFallback: true, statusNote: "Invalid IP lookup URL")
+        let target = targetIP?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        func failure(_ note: String) -> IPGeolocationInfo {
+            IPGeolocationInfo(ip: target, isOfflineFallback: true, statusNote: note)
         }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 4.0
 
-        do {
-            let (data, http) = try await transport.data(for: req)
-            guard (200..<300).contains(http.statusCode) else {
-                return IPGeolocationInfo(
-                    ip: cleaned ?? primaryLocalIPv4() ?? "Unavailable",
-                    isOfflineFallback: true,
-                    statusNote: "Lookup HTTP \(http.statusCode)"
-                )
-            }
-            struct IPAPIResponse: Decodable {
-                let status: String
-                let message: String?
-                let country: String?
-                let regionName: String?
-                let city: String?
-                let isp: String?
-                let org: String?
-                let `as`: String?
-                let query: String?
-            }
-            let decoded = try JSONDecoder().decode(IPAPIResponse.self, from: data)
-            guard decoded.status == "success" else {
-                return IPGeolocationInfo(
-                    ip: cleaned ?? decoded.query ?? "",
-                    isOfflineFallback: true,
-                    statusNote: decoded.message ?? "IP lookup failed"
-                )
-            }
-            return IPGeolocationInfo(
-                ip: decoded.query ?? cleaned ?? "",
-                country: decoded.country,
-                region: decoded.regionName,
-                city: decoded.city,
-                isp: decoded.isp,
-                organization: decoded.org,
-                asn: decoded.as,
-                isOfflineFallback: false
-            )
-        } catch {
-            return IPGeolocationInfo(
-                ip: cleaned ?? primaryLocalIPv4() ?? "Offline",
-                isOfflineFallback: true,
-                statusNote: "Offline (\(error.localizedDescription))"
-            )
+        let kind = classifyIP(target)
+        guard target.isEmpty || kind.hasPrefix("Public") else { return failure(kind) }
+        // https only: App Transport Security blocks plain http, and ip-api.com refuses https without a paid key.
+        guard let url = URL(string: "https://ipwho.is/\(target)?fields=ip,success,message,country,region,city,connection") else {
+            return failure("Invalid IP lookup URL")
         }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 4.0
+
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await transport.data(for: request)
+        } catch {
+            return failure("Offline (\(error.localizedDescription))")
+        }
+
+        struct Reply: Decodable {
+            struct Connection: Decodable {
+                let asn: Int?
+                let org: String?
+                let isp: String?
+            }
+            let ip: String?
+            let success: Bool
+            let message: String?
+            let country: String?
+            let region: String?
+            let city: String?
+            let connection: Connection?
+        }
+        let reply = try? JSONDecoder().decode(Reply.self, from: data)
+        guard (200..<300).contains(http.statusCode), let reply, reply.success, let ip = reply.ip else {
+            return failure(reply?.message ?? "Lookup HTTP \(http.statusCode)")
+        }
+        return IPGeolocationInfo(
+            ip: ip,
+            country: reply.country,
+            region: reply.region,
+            city: reply.city,
+            isp: reply.connection?.isp,
+            organization: reply.connection?.org,
+            asn: reply.connection?.asn.map { "AS\($0)" }
+        )
     }
 }
 
@@ -1714,24 +1711,25 @@ public final class DevToolsEngine: @unchecked Sendable {
 
         if itemID.hasPrefix("ext.devtools.ip") {
             let target = subQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            let geo = await IPLookupTool.lookupPublicIP(targetIP: target.isEmpty ? nil : target, transport: transport)
+            let geo = await IPLookupTool.lookupPublicIP(targetIP: target, transport: transport)
+            let ownTitle = geo.ip.isEmpty ? "Public IP Unavailable" : "Public IP: \(geo.ip)"
             return [
                 SearchItem(
                     id: "ext.devtools.ip.public",
-                    title: geo.ip.isEmpty ? "Public IP Unavailable" : "Public IP: \(geo.ip)",
+                    title: target.isEmpty ? ownTitle : "IP Lookup: \(target)",
                     subtitle: geo.locationSummary + (geo.isp.map { " · \($0)" } ?? ""),
                     category: .devTool,
                     iconName: "globe",
                     score: 990.0,
-                    actions: [
-                        ActionItem(id: "copyPublicIP", kind: .copyResult, title: "Copy Public IP", iconName: "doc.on.doc", isPrimary: true)
+                    actions: geo.ip.isEmpty ? [] : [
+                        ActionItem(id: "copyPublicIP", kind: .copyResult, title: "Copy IP", iconName: "doc.on.doc", isPrimary: true)
                     ],
                     preview: .metadata(
-                        title: "Public IP & Geolocation",
-                        subtitle: geo.ip,
+                        title: target.isEmpty ? "Public IP & Geolocation" : "IP Geolocation",
+                        subtitle: geo.ip.isEmpty ? geo.locationSummary : geo.ip,
                         iconPath: nil,
                         rows: [
-                            MetadataRow(label: "IP Address", value: geo.ip),
+                            MetadataRow(label: "IP Address", value: geo.ip.isEmpty ? "—" : geo.ip),
                             MetadataRow(label: "Location", value: geo.locationSummary),
                             MetadataRow(label: "ISP", value: geo.isp ?? "—"),
                             MetadataRow(label: "ASN", value: geo.asn ?? "—")

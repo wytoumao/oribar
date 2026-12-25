@@ -107,7 +107,9 @@ public final class OribarExtensionsModule: SearchProvider, @unchecked Sendable {
 
     public func enterExtension(item: SearchItem, subQuery: String, context: SearchContext) async -> [SearchItem] {
         if item.id.hasPrefix("ext.devtools.") {
-            return await devToolsEngine.enterExtension(itemID: item.id, subQuery: subQuery)
+            // Tab on "IP Lookup: 8.8.8.8" looks up that address, not this Mac's, until another one is typed (BUG-O45).
+            let typed = subQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            return await devToolsEngine.enterExtension(itemID: item.id, subQuery: typed.isEmpty ? item.metadata["targetIP"] ?? "" : typed)
         }
         if item.id == "ext.syscmd.ejectVolume" {
             let volumes = systemCommandProvider.mountedEjectableVolumeItems()

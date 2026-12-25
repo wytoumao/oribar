@@ -21,10 +21,9 @@ Oribar makes **no background network calls at launch**. Outbound HTTPS requests 
 
 | Feature | Endpoint(s) | Trigger |
 |---|---|---|
-| Live currency conversion | `open.er-api.com` | Only when running a currency query in the launcher |
-| Public IP & GeoIP lookup | `ip-api.com` | Only when running an IP lookup query |
-| Online web search / suggestions | Google, Bing, Baidu, GitHub, Zhihu, Bilibili, Wikipedia, ChatGPT | Only when opening or querying a configured web search shortcut |
-| Translation services | Google Translate, DeepL, Baidu, Youdao, Tencent Cloud (or local Apple Translation) | Only when submitting text in Translate (`⌥D`) or Screenshot Translate |
+| Public IP & GeoIP lookup | `ipwho.is` | Only in the launcher's IP lookup (`ip`, then Tab). Private and local addresses are never sent |
+| Web search | Google, Bing, Baidu, GitHub, Zhihu, Bilibili, Wikipedia, ChatGPT, or a link you add, opened in your browser | Only when you open a web search row |
+| Translation services | Google Translate's public endpoint by default; DeepL, Baidu, Youdao, Tencent Cloud, Caiyun or an OpenAI-compatible service if you turn them on | Only when submitting text in Translate (`⌥D`) or Screenshot Translate |
 | AI Chat | OpenAI-compatible / DeepSeek / DashScope / SiliconFlow endpoints configured with your own API key | Only when sending a prompt in AI Chat (`⌥I`) |
 
 All core features—App & File Pinyin Search, Local Encrypted Vault, Clipboard History, Snippets, Quick Notes, Calculator, JSON/Timestamp DevTools, Screenshot & Annotation, Offline Apple Vision OCR/QR, Background Removal, Screen/GIF Recording, and Window Management—work **100% offline**.

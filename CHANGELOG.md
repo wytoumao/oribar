@@ -4,6 +4,13 @@ All notable changes to **Oribar（折羽）** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Looking up an IP address works.** `ip` + Tab asked a service that refuses secure connections without a paid key. Oribar then showed your Mac's address on the local network as "Public IP". It now asks `ipwho.is`, and when a lookup fails it says so instead of showing a wrong address.
+- **`ip 8.8.8.8` + Tab looks up that address.** It used to look up your own. Private, local and incomplete addresses are never sent.
+- **Typing after Tab stays in the list you opened.** After Tab on rows such as `kill`, `bookmark` or `bd`, the first letters dropped you back into a normal search. They now filter that list, or search that site. If you press Return before the filtered process list appears, Oribar shows the list first and ends nothing until you press Return again.
+
 ## [1.0.6] - 2026-12-20
 
 ### Changed

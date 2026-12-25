@@ -404,3 +404,36 @@ bugs:
     expected_failure_pattern: "BUG-O43: Esc pressed while the WindowServer held the Launcher header drag did not hide the Launcher"
     user_input: "Open the Launcher, press on the empty leading edge of the search header, drag it a little and, still holding the button, press Esc; keep dragging, then release"
     expected_output: "The Launcher hides on the Esc press while the button is still held and stays hidden through the rest of the drag and after the release (live E2E step 4c3; before, the Esc was dropped and the Launcher stayed open even after the release)"
+
+  - id: BUG-O44
+    title: "Launcher IP lookup never finds anything - ip-api.com answers https with a 403 unless you pay, and the row then shows the Mac's address on the local network as \"Public IP\""
+    buggy_commit: 76661941d679007c80c435c713454cf6c37744f8
+    fix_commit: 318fef4
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh tabOnTheIPRowShowsWhereThePublicAddressIs"
+    expected_failure_pattern: "BUG-O44: .* did not show the public address and where it is: Public IP: .* Lookup HTTP 403"
+    user_input: "Open the Launcher, type ip and press Tab"
+    expected_output: "The public address of this Mac with its city, country, provider and network number; when the lookup fails, \"Public IP Unavailable\" with the reason and no address (live E2E step 4a asks the real service)"
+
+  - id: BUG-O45
+    title: "Tab on \"IP Lookup: 8.8.8.8\" looks up this Mac's own address instead of 8.8.8.8"
+    buggy_commit: 76661941d679007c80c435c713454cf6c37744f8
+    fix_commit: 318fef4
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh tabAfterTypingAnAddressLooksUpThatAddress"
+    expected_failure_pattern: "BUG-O45: Tab on .* looked up .*own.* instead of 8.8.8.8"
+    user_input: "Open the Launcher, type ip 8.8.8.8 (or paste the address) and press Tab"
+    expected_output: "Where 8.8.8.8 is. Private, local and incomplete addresses are never sent to the lookup service"
+
+  - id: BUG-O46
+    title: "Typing after Tab drops out of the list the row opened - the kill row searches everything instead of filtering the processes, bd stops searching Baidu at the second letter"
+    buggy_commit: 76661941d679007c80c435c713454cf6c37744f8
+    fix_commit: 318fef4
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh typingAfterTabFiltersTheProcessList"
+    expected_failure_pattern: "BUG-O46: typing after Tab on the kill row ran a normal search instead of filtering the processes"
+    user_input: "Open the Launcher, type kill, press Tab, then type part of a process name"
+    expected_output: "Only processes whose name matches; nothing when none does; the whole list again when the text is cleared; Shift+Tab returns to normal search"

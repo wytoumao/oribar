@@ -1269,7 +1269,14 @@ public protocol SystemToolsServicing: AnyObject {
 public final class LauncherViewModel: ObservableObject {
     @Published public var queryText: String = ""
     @Published public var searchMode: SearchMode
-    @Published public var activeExtensionID: String?
+    @Published public var activeExtensionID: String? {
+        didSet {
+            guard activeExtensionID != oldValue else { return }
+            openedRow = activeExtensionID.flatMap { id in
+                items.first { $0.id == id } ?? items.first { $0.bundleIdentifier == id }
+            }
+        }
+    }
     @Published public var activeExtensionTitle: String?
     @Published public var isSearching: Bool = false
     @Published public var isPinned: Bool = false
@@ -1315,6 +1322,9 @@ public final class LauncherViewModel: ObservableObject {
     private var searchTask: Task<Void, Never>?
     private var searchGeneration: UInt64 = 0
     private var lastCompletedQuery: String = ""
+    /// The row whose mode is open (Tab), kept from the moment it opens: its list then takes the place of `items`, so
+    /// looking for the row there again lost the mode at the first keystroke (BUG-O46).
+    private var openedRow: SearchItem?
     private var queryCancellable: AnyCancellable?
     private var lastRowClickIndex: Int?
     private var lastRowClickAt: TimeInterval = 0
@@ -1369,32 +1379,16 @@ public final class LauncherViewModel: ObservableObject {
         searchGeneration &+= 1
         let gen = searchGeneration
         let raw = queryOverride ?? queryText
-        let mode = searchMode
-        let extID = activeExtensionID
-        let snap = settingsStore.snapshot
-        let service = searchService
-        let parentItem = extID.flatMap { eid in
-            items.first(where: { $0.id == eid || $0.bundleIdentifier == eid })
-        }
-        let ctx = SearchContext(
-            maxResults: snap.maxSearchResults,
-            fuzzyAppSearch: snap.fuzzyAppSearch,
-            appSearchPaths: snap.appSearchPaths,
-            fileSearchPaths: snap.fileSearchPaths,
-            exclusionPaths: snap.exclusionPaths,
-            excludedFolderNames: Set(snap.excludedFolderNames),
-            excludedSuffixes: snap.excludedSuffixes,
-            preferredLanguage: snap.preferredLanguage
-        )
+        let parsed = SearchQuery(rawText: raw, mode: searchMode, activeExtensionID: activeExtensionID)
+        let search = makeSearch(for: parsed)
 
         if raw.hasPrefix(">") {
             terminalCommand = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
         }
 
-        let parsed = SearchQuery(rawText: raw, mode: mode, activeExtensionID: extID)
         if parsed.isPathNavigation {
             inlineFilePath = (raw as NSString).expandingTildeInPath
-        } else if extID == nil {
+        } else if activeExtensionID == nil {
             inlineFilePath = nil
         }
 
@@ -1402,15 +1396,10 @@ public final class LauncherViewModel: ObservableObject {
         searchTask = Task { [weak self] in
             if debounced && !raw.isEmpty && !parsed.isPathNavigation {
                 try? await Task.sleep(nanoseconds: 35_000_000)
-                guard !Task.isCancelled else { return }
             }
+            guard !Task.isCancelled else { return }
 
-            let worker = Task.detached(priority: .userInitiated) {
-                if let parentItem {
-                    return await service.enterExtension(item: parentItem, subQuery: parsed.cleanText, context: ctx)
-                }
-                return await service.search(query: parsed, context: ctx)
-            }
+            let worker = Task.detached(priority: .userInitiated, operation: search)
             let results = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
@@ -1427,6 +1416,33 @@ public final class LauncherViewModel: ObservableObject {
             self.selectedItemIndex = 0
             self.selectedDockActionIndex = 0
             self.isSearching = false
+        }
+    }
+
+    /// The work behind one state of the search field: the opened row's own list, or a normal search.
+    private func makeSearch(for query: SearchQuery) -> @Sendable () async -> [SearchItem] {
+        let snap = settingsStore.snapshot
+        let service = searchService
+        let context = SearchContext(
+            maxResults: snap.maxSearchResults,
+            fuzzyAppSearch: snap.fuzzyAppSearch,
+            appSearchPaths: snap.appSearchPaths,
+            fileSearchPaths: snap.fileSearchPaths,
+            exclusionPaths: snap.exclusionPaths,
+            excludedFolderNames: Set(snap.excludedFolderNames),
+            excludedSuffixes: snap.excludedSuffixes,
+            preferredLanguage: snap.preferredLanguage
+        )
+        // `>`, `/` and `~` start a command or file navigation in every mode.
+        guard let openedRow, !query.isPathNavigation, !query.rawText.hasPrefix(">") else {
+            return { await service.search(query: query, context: context) }
+        }
+        return {
+            let rows = await service.enterExtension(item: openedRow, subQuery: query.cleanText, context: context)
+            guard rows.isEmpty, !query.cleanText.isEmpty else { return rows }
+            // Nothing matches, or the row has no list of its own (`json`, a running app): then typing searches as usual.
+            let wholeList = await service.enterExtension(item: openedRow, subQuery: "", context: context)
+            return wholeList.isEmpty ? await service.search(query: query, context: context) : []
         }
     }
 
@@ -1543,41 +1559,23 @@ public final class LauncherViewModel: ObservableObject {
     public func executeSelectedAction(at dockIndex: Int? = nil) {
         if isSearching && lastCompletedQuery != queryText {
             let targetQuery = queryText
-            let mode = searchMode
-            let extID = activeExtensionID
-            let snap = settingsStore.snapshot
-            let service = searchService
-            let parentItem = extID.flatMap { eid in
-                items.first(where: { $0.id == eid || $0.bundleIdentifier == eid })
-            }
-            let ctx = SearchContext(
-                maxResults: snap.maxSearchResults,
-                fuzzyAppSearch: snap.fuzzyAppSearch,
-                appSearchPaths: snap.appSearchPaths,
-                fileSearchPaths: snap.fileSearchPaths,
-                exclusionPaths: snap.exclusionPaths,
-                excludedFolderNames: Set(snap.excludedFolderNames),
-                excludedSuffixes: snap.excludedSuffixes,
-                preferredLanguage: snap.preferredLanguage
-            )
-            let parsed = SearchQuery(rawText: targetQuery, mode: mode, activeExtensionID: extID)
+            let search = makeSearch(for: SearchQuery(rawText: targetQuery, mode: searchMode, activeExtensionID: activeExtensionID))
             searchTask?.cancel()
             searchGeneration &+= 1
             let gen = searchGeneration
             searchTask = Task { @MainActor [weak self] in
                 guard let self else { return }
-                let results: [SearchItem]
-                if let parentItem {
-                    results = await service.enterExtension(item: parentItem, subQuery: parsed.cleanText, context: ctx)
-                } else {
-                    results = await service.search(query: parsed, context: ctx)
-                }
+                let results = await search()
                 guard !Task.isCancelled, self.searchGeneration == gen else { return }
                 self.items = results
                 self.lastCompletedQuery = targetQuery
                 self.selectedItemIndex = 0
                 self.selectedDockActionIndex = 0
                 self.isSearching = false
+                // Return came before this list was on screen. Never end a process the user has not seen: the next Return
+                // does that.
+                if let action = self.activeDockActions.dropFirst(dockIndex ?? 0).first,
+                   action.kind == .killProcess, !action.requiresConfirmation { return }
                 self.performActionExecution(dockIndex: dockIndex)
             }
             return

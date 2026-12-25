@@ -18,7 +18,7 @@
 
 ---
 
-**Oribar** is a native **Swift (AppKit + SwiftUI)** macOS launcher and desktop productivity studio engineered for instant bilingual search and strict local privacy. It unifies **a sub-millisecond Pinyin/fuzzy launcher, an offline AES-256-GCM Local Encrypted Vault, clipboard history & sequential paste, dynamic snippets, screenshot annotation studio, Apple Vision OCR & screen recording, multi-engine translation, streaming AI chat, 33 window tiling layouts, and built-in developer utilities** in one lightweight menu bar app—with zero Electron, zero telemetry, and offline-first execution.
+**Oribar** is a native **Swift (AppKit + SwiftUI)** macOS launcher and desktop productivity studio engineered for instant bilingual search and strict local privacy. It unifies **a Pinyin/fuzzy launcher, an offline AES-256-GCM Local Encrypted Vault, clipboard history & sequential paste, dynamic snippets, screenshot annotation studio, Apple Vision OCR & screen recording, multi-engine translation, streaming AI chat, 33 window tiling layouts, and built-in developer utilities** in one lightweight menu bar app—with zero Electron, zero telemetry, and offline-first execution.
 
 <div align="center">
   <img src="assets/images/02_launcher_glass.png" width="840" alt="Oribar Liquid Glass Launcher Preview" />
@@ -44,7 +44,7 @@
 | :---: | :---: |
 | <img src="assets/images/08_screenshot_annotate.png" width="420" alt="Oribar Screenshot Studio" /> | <img src="assets/images/09_ocr_translate.png" width="420" alt="Oribar Vision OCR and Translate" /> |
 
-| Edge Clothesline & Floating Drag Shelf | Multi-Engine Translate (Markdown + AI Dictionary) |
+| Edge Clothesline & Floating Drag Shelf | Multi-Engine Translate (with Markdown) |
 | :---: | :---: |
 | <img src="assets/images/10_clothesline_shelf.png" width="420" alt="Oribar Clothesline and Drag Shelf" /> | <img src="assets/images/11_translate.png" width="420" alt="Oribar Multi-Engine Translate" /> |
 
@@ -68,7 +68,7 @@
 
 ### 2. Ultra-Fast Launcher & Pinyin Search (`⌥Space`)
 - **100% Native Swift**: Built directly on `AppKit`, `SwiftUI`, `Carbon`, `Vision`, `ScreenCaptureKit`, and `SQLite` as a non-activating menu bar panel (`NSNonactivatingPanel`) that preserves active window focus.
-- **Sub-Millisecond Bilingual Matching**: Supports full Pinyin, Pinyin initials, polyphone matching, CamelCase acronyms, custom aliases, and frecency ranking.
+- **Bilingual Matching**: Supports full Pinyin, Pinyin initials, polyphone matching, CamelCase acronyms, custom aliases, and frecency ranking.
 - **Built-in Multi-Format QuickLook**: Syntax-highlighted source code with selectable copy, Markdown, PDF, images, media playback controls, expandable `.zip`/folder trees, and `⌘L` metadata inspection.
 - **Directory Drill-Down & Modifier Badges**: Type `/` or `~` for horizontal filesystem navigation; hold `⌘` or `⌥` for instant numeric action badges and press `⌘K` to expand the contextual action dock.
 
@@ -79,14 +79,14 @@
 
 ### 4. Screenshot Studio, Vision OCR & Screen Recording (`⇧⌘A` / `⌥A` / `⇧⌥R` / `⇧⌘D`)
 - **Smart Region & Window Capture (`⇧⌘A`)**: Window-edge snapping, RGB/HEX/HSL pixel loupe, geometric shapes, arrows, 3 highlighter styles, dot mosaic/blur, step badges, spotlight, and beautified frames.
-- **Stitching, Pinning, Clothesline & Drag Shelf (`⇧⌘D`)**: Horizontal/vertical scrolling capture stitching, floating Pin windows, screen-edge Clothesline dock, and Drag Shelf.
+- **Pinning, Clothesline & Drag Shelf (`⇧⌘D`)**: Floating Pin windows, screen-edge Clothesline dock, and Drag Shelf.
 - **Offline Apple Vision OCR & Background Removal (`⌥A`)**: On-device multi-language OCR & QR recognition, aligned Screenshot Translate, and one-click foreground cutout (`VNGenerateForegroundInstanceMaskRequest`).
 - **MP4 & GIF Screen Recording (`⇧⌥R`)**: Hardware-accelerated H.264 MP4 and configurable animated GIF export via `ScreenCaptureKit`.
 
 ### 5. Translate, Streaming AI Chat, Window Tiling & Utilities (`⌥D` / `⌥I` / `⌥F`)
-- **Multi-Engine Translate (`⌥D`)**: Compare translation engines side-by-side with AI word dictionary cards, Markdown formatting, and spoken playback.
+- **Multi-Engine Translate (`⌥D`)**: Compare translation engines side-by-side with Markdown formatting and spoken playback.
 - **Streaming AI Chat (`⌥I`)**: Supports DeepSeek (including collapsible reasoning chains) and OpenAI-compatible providers with switchable role presets (`⌘1–9`) and one-click Paste Reply.
-- **All-in-One Toolbox**: Floating Quick Notes (`⌥F`), recursive calculator, 150+ currencies & 8 unit converters, JSON formatter, Unix timestamp converter, IP lookup, Process Killer, 19 macOS System Commands, inline `>` shell runner, browser bookmark/tab search, and 33 built-in window tiling presets.
+- **All-in-One Toolbox**: Floating Quick Notes (`⌥F`), recursive calculator, 160+ currencies at fixed built-in rates (not live) & 8 unit converters, JSON formatter, Unix timestamp converter, IP lookup, Process Killer, 19 macOS System Commands, inline `>` shell runner, browser bookmark/tab search, and 33 built-in window tiling presets.
 
 ---
 
@@ -115,7 +115,7 @@
 
 ### Requirements
 - **macOS 14.0 (Sonoma)** or later (macOS 26+ enables native **Liquid Glass** styling)
-- **Apple Silicon** or **Intel** Mac
+- **Apple Silicon** Mac. There is no download for Intel Macs yet: the source compiles for Intel, but we have not tried it on one
 
 ### Option 1: Build from Source
 Only Apple Command Line Tools (`xcode-select --install`) are required—no full `Xcode.app` download needed:
@@ -137,18 +137,21 @@ On first launch, grant macOS permissions as prompted in **System Settings → Pr
 3. **Touch ID / Keychain (Optional)**: Enables Touch ID unlock for Local Vault and secure storage (`io.oribar.app.secrets`) for optional API keys.
 
 ### Option 2: Homebrew Cask
-Once you publish a tagged GitHub Release with its DMG SHA-256 in [`Casks/oribar.rb`](./Casks/oribar.rb), install via:
+Add this repository as a tap, then install (the cask is [`Casks/oribar.rb`](./Casks/oribar.rb)):
 
 ```bash
-brew install --cask ./Casks/oribar.rb
+brew tap wytoumao/oribar https://github.com/wytoumao/oribar
+brew install --cask wytoumao/oribar/oribar
 ```
+
+Apple has not notarized Oribar, so macOS blocks it the first time. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
 ---
 
 ## Privacy & Outbound Network Summary
 
 - **Zero Telemetry**: Zero analytics SDKs, zero tracking, zero background crash reporters.
-- **Offline Core**: Launching, Local Vault, Clipboard, Snippets, Screenshots, Apple Vision OCR, Calculator, DevTools, and Window Tiling run 100% offline. Optional HTTPS calls happen **only** when you invoke currency conversion (`open.er-api.com`), IP lookup (`ip-api.com`), or your own configured Translation / AI endpoints.
+- **Offline Core**: Launching, Local Vault, Clipboard, Snippets, Screenshots, Apple Vision OCR, Calculator, DevTools, and Window Tiling run 100% offline. Oribar goes online **only** when you ask it to: for translation (Google Translate's public endpoint by default, plus any other service you turn on), AI chat (the endpoint you set up), public IP lookup (`ipwho.is`), and web searches, which open in your browser.
 - **Keychain Protection**: Optional API keys are stored in macOS Keychain (`io.oribar.app.secrets`), never in plaintext config files.
 
 See [`SECURITY.md`](./SECURITY.md) for the complete privacy architecture and vulnerability disclosure policy.
@@ -169,7 +172,7 @@ Sources/
 └── OribarApp/          # Application lifecycle & --self-test-capture
 ```
 
-Run the static hygiene guard and full 190-test Swift Testing suite:
+Run the static hygiene guard and the full Swift Testing suite:
 
 ```bash
 ./scripts/verify_static.sh
