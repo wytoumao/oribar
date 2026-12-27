@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import Foundation
 import Testing
 @testable import OribarAppRuntime
@@ -7,16 +9,16 @@ import Testing
 @testable import OribarUI
 
 // Looking up an IP address in the Launcher, the way a person does it: type, press Tab, read the row (BUG-O44, BUG-O45),
-// and typing inside a row opened with Tab (BUG-O46). The real search modules run; only the network and other apps' data
-// are stand-ins, and no action is carried out. The bug-replay gate copies this file alone into the buggy commit's
-// worktree, so it uses only APIs that existed there.
+// typing inside a row opened with Tab (BUG-O46), and opening a row's list with Return (BUG-O47, at the end). The real
+// search modules run; only the network and other apps' data are stand-ins, and no action is carried out. The bug-replay
+// gate copies this file alone into the buggy commit's worktree, so it uses only APIs that existed there.
 @Suite("Public IP lookup and typing after Tab (BUG-O44, BUG-O45, BUG-O46)", .serialized)
 struct PublicIPLookupRegressionTests {
     // MARK: - Stand-ins
 
     /// Answers the way the real services did when asked with curl on 2026-12-25, so a lookup that the real service
     /// refuses fails here as well. The mock that let BUG-O44 through said "success" to any address.
-    private final class RecordedIPServices: HTTPTransport, @unchecked Sendable {
+    fileprivate final class RecordedIPServices: HTTPTransport, @unchecked Sendable {
         /// Stands for this Mac's public address (203.0.113.0/24 is reserved for documentation).
         static let ownAddress = "203.0.113.7"
 
@@ -108,6 +110,8 @@ struct PublicIPLookupRegressionTests {
         func defaultSuggestions(mode: SearchMode) async -> [SearchItem] { [] }
 
         func execute(action: ActionItem, on item: SearchItem) async throws -> ActionExecutionResult {
+            // "Browse Processes" and its like change only what the Launcher shows: the real answer matters (BUG-O47).
+            if action.id.hasPrefix("enter") { return try await real.execute(action: action, on: item) }
             note("\(action.title): \(item.title)")
             return ActionExecutionResult(shouldDismissLauncher: false)
         }
@@ -137,33 +141,43 @@ struct PublicIPLookupRegressionTests {
         func fetchContacts() -> [ContactRecord] { [] }
     }
 
-    private struct NoMenus: AppMenuFetching {
-        func isAccessibilityTrusted() -> Bool { false }
-        func fetchFrontmostMenuItems() -> (appName: String, bundleID: String?, items: [AppMenuItemEntry]) { ("", nil, []) }
+    private struct TwoMenus: AppMenuFetching {
+        func isAccessibilityTrusted() -> Bool { true }
+        func fetchFrontmostMenuItems() -> (appName: String, bundleID: String?, items: [AppMenuItemEntry]) {
+            ("Paper", "com.example.paper", ["Fold", "Unfold"].enumerated().map { index, title in
+                AppMenuItemEntry(title: title, breadcrumb: "Edit › \(title)", shortcut: nil, isEnabled: true,
+                                 appName: "Paper", bundleIdentifier: "com.example.paper", pathIndices: [0, index])
+            })
+        }
         func triggerMenuItem(_ entry: AppMenuItemEntry) -> Bool { false }
     }
 
     // MARK: - A person at the Launcher
 
     @MainActor
-    private final class Launcher {
+    fileprivate final class Launcher {
         let network: RecordedIPServices
         private let service: HandsOff
+        private let coordinator: OribarUICoordinator
         private let viewModel: LauncherViewModel
         private let rootDir: URL
+        private var rowsWatcher: AnyCancellable?
+        /// When a list the size of the process list came up, once `watchForManyRows` was called.
+        private(set) var manyRowsSince: Date?
 
-        init(isOffline: Bool = false) throws {
+        init(isOffline: Bool = false, keepsTextFor retainQuerySeconds: Int = 20) throws {
             rootDir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("oribar-ip-lookup-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
             let settings = SettingsStore(userDefaults: InMemoryUserDefaults(), applicationSupportDirectory: rootDir)
+            settings.update { $0.retainQuerySeconds = retainQuerySeconds }
             let database = try SQLiteStore.inMemory()
             network = RecordedIPServices(isOffline: isOffline)
             let searchModule = OribarSearchModule(
                 settingsStore: settings,
                 sqliteStore: database,
                 eagerLoadFileIndex: false,
-                appMenuFetcher: NoMenus(),
+                appMenuFetcher: TwoMenus(),
                 tabFetcher: NoTabs(),
                 appleNotesDataSource: NoAppleNotes(),
                 shortcutsRunner: NoShortcuts(),
@@ -178,12 +192,23 @@ struct PublicIPLookupRegressionTests {
             let extensions = OribarExtensionsModule(sqliteStore: database, settingsStore: settings, transport: network)
             searchModule.aggregator.registerProvider(extensions)
             service = HandsOff(LauncherSearchAdapter(searchModule: searchModule, extensionsModule: extensions))
-            viewModel = LauncherViewModel(searchService: service, settingsStore: settings)
+            coordinator = OribarUICoordinator(
+                themeManager: ThemeManager(settingsStore: settings),
+                settingsStore: settings,
+                hotkeyManager: GlobalHotkeyManager()
+            )
+            coordinator.bind(searchService: service)
+            viewModel = coordinator.launcherViewModel
         }
 
-        func close() { try? FileManager.default.removeItem(at: rootDir) }
+        func close() {
+            closeWindow()
+            try? FileManager.default.removeItem(at: rootDir)
+        }
 
         var rows: [SearchItem] { viewModel.items }
+        var text: String { viewModel.queryText }
+        var listTitle: String? { viewModel.activeExtensionTitle }
         var carriedOut: [String] { service.carriedOut }
         /// Everything the first row says, the preview beside it included.
         var firstRowText: String {
@@ -232,6 +257,64 @@ struct PublicIPLookupRegressionTests {
             viewModel.exitSecondaryModeOrNavigateUp()
             try await settle()
         }
+
+        // The real window. Only tests of `OribarAppIntegrationTests` open it: they take turns, and every open Launcher
+        // window hears every key.
+
+        var isOpen: Bool { coordinator.launcherController.isVisible }
+
+        func openWindow() async throws {
+            coordinator.launcherController.show()
+            try await settle()
+        }
+
+        func closeWindow() { coordinator.launcherController.hide() }
+
+        func pin() { viewModel.isPinned = true }
+
+        func clickSearchInTheMenuBarMenu() async throws {
+            coordinator.menuBarController.onAction?(.openSearch)
+            try await settle()
+        }
+
+        /// Sends one key press through AppKit to the open window, without waiting for what it does.
+        func sendKey(_ keyCode: UInt16, _ character: String, with modifiers: NSEvent.ModifierFlags = [], isARepeat: Bool = false) throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: NSApplication.shared.keyWindow?.windowNumber ?? 0,
+                context: nil,
+                characters: character,
+                charactersIgnoringModifiers: character,
+                isARepeat: isARepeat,
+                keyCode: keyCode
+            ))
+            NSApplication.shared.sendEvent(event)
+        }
+
+        func sendReturn() throws { try sendKey(36, "\r") }
+
+        func watchForManyRows() {
+            manyRowsSince = nil
+            rowsWatcher = viewModel.$items.dropFirst().sink { [weak self] rows in
+                guard let self, rows.count > 5, self.manyRowsSince == nil else { return }
+                self.manyRowsSince = Date()
+            }
+        }
+
+        /// Waits up to 5 s for something to be true. The test then checks it, and says what it found instead.
+        func wait(until isTrue: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while !isTrue(), Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        }
+
+        func waitForManyRows() async throws { try await wait { self.rows.count > 5 && !self.viewModel.isSearching } }
+
+        func waitForOpenList() async throws { try await wait { self.listTitle != nil && !self.viewModel.isSearching } }
+
+        func wait(_ seconds: TimeInterval) async throws { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
 
         private func settle() async throws {
             let deadline = Date().addingTimeInterval(15)
@@ -400,5 +483,146 @@ struct PublicIPLookupRegressionTests {
 
         try await launcher.pressReturn()
         #expect(launcher.carriedOut == ["Kill (SIGTERM): \(first)"], "the next Return ends the process on screen")
+    }
+}
+
+// Return on a row that opens a list (BUG-O47), with the real Launcher window and key presses that go through AppKit.
+extension OribarAppIntegrationTests {
+    private static func isProcess(_ row: SearchItem) -> Bool { row.id.hasPrefix("ext.devtools.kill.proc.") }
+
+    /// Twice: the Launcher was last closed a moment ago, and longer ago than it keeps the typed text (0 s here, 20 s by
+    /// default). Return left `kill` in the search field as the filter in the first case, and emptied the Launcher in the
+    /// second.
+    @Test(arguments: [20, 0]) @MainActor
+    func returnOnTheKillRowListsTheProcesses(keepsTextFor seconds: Int) async throws {
+        let launcher = try PublicIPLookupRegressionTests.Launcher(keepsTextFor: seconds)
+        defer { launcher.close() }
+        try await launcher.openWindow()
+        launcher.closeWindow()
+        try await launcher.openWindow()
+        try await launcher.type("kill")
+        let offered: Bool = launcher.rows.first?.id == "ext.devtools.kill"
+        #expect(offered, "precondition: typing `kill` puts its row first (got \(launcher.firstRowText))")
+
+        try launcher.sendReturn()
+        try await launcher.waitForManyRows()
+        let listed: Bool = launcher.rows.count > 5 && launcher.rows.allSatisfy(Self.isProcess)
+        #expect(listed, "BUG-O47: Return on the kill row did not list the running processes: \(launcher.rows.count) rows, list \(launcher.listTitle ?? "none"), search text \"\(launcher.text)\"")
+        #expect(launcher.isOpen && launcher.text.isEmpty, "the list opens in the Launcher, ready for a filter")
+
+        try await launcher.type("launchd")
+        let filtered: Bool = !launcher.rows.isEmpty && launcher.rows.allSatisfy { Self.isProcess($0) && $0.subtitle.contains("launchd") }
+        #expect(filtered, "typing filters that list: \(launcher.rows.prefix(3).map(\.title))")
+        #expect(launcher.carriedOut == [], "opening the list ends nothing")
+    }
+
+    /// Both keys open the same list, whichever row it belongs to.
+    @Test(arguments: [("bookmark", ["Paper cranes", "Train times"]), ("cd", ["Fold", "Unfold"])]) @MainActor
+    func returnOpensTheSameListAsTab(keyword: String, list: [String]) async throws {
+        let launcher = try PublicIPLookupRegressionTests.Launcher()
+        defer { launcher.close() }
+        try await launcher.openWindow()
+        try await launcher.type(keyword)
+        try await launcher.pressTab()
+        #expect(launcher.rows.map(\.title).sorted() == list, "precondition: Tab lists them")
+        let title = launcher.listTitle
+
+        try await launcher.pressShiftTab()
+        try await launcher.type(keyword)
+        try launcher.sendReturn()
+        try await launcher.waitForOpenList()
+        #expect(launcher.rows.map(\.title).sorted() == list, "Return on `\(keyword)` lists something else")
+        #expect(launcher.listTitle == title && launcher.text.isEmpty)
+    }
+
+    /// The JSON row has no list: it opens empty, and pasting then formats.
+    @Test @MainActor
+    func returnOnTheJSONRowMakesRoomToPaste() async throws {
+        let launcher = try PublicIPLookupRegressionTests.Launcher()
+        defer { launcher.close() }
+        try await launcher.openWindow()
+        try await launcher.type("json")
+        try launcher.sendReturn()
+        try await launcher.waitForOpenList()
+        #expect(launcher.listTitle == "JSON Formatter" && launcher.text.isEmpty, "\(launcher.text)")
+        try await launcher.type(#"{"bird":"crane"}"#)
+        #expect(launcher.rows.first?.title == "JSON Formatted (Valid)", "\(launcher.firstRowText)")
+    }
+
+    /// `kill launchd` offers "Kill Process: launchd". Its list must not start with some other process on top.
+    @Test(arguments: ["Return", "Tab"]) @MainActor
+    func whatWasTypedAfterKillStaysTheFilter(key: String) async throws {
+        let launcher = try PublicIPLookupRegressionTests.Launcher()
+        defer { launcher.close() }
+        try await launcher.openWindow()
+        try await launcher.type("kill launchd")
+        #expect(launcher.rows.first?.title == "Kill Process: launchd", "precondition: \(launcher.firstRowText)")
+        if key == "Tab" { try await launcher.pressTab() } else { try launcher.sendReturn() }
+        try await launcher.waitForOpenList()
+        #expect(launcher.text == "launchd", "the search field shows the filter, so it can be changed")
+        let others = launcher.rows.filter { !Self.isProcess($0) || !$0.subtitle.contains("launchd") }.map(\.title)
+        #expect(!launcher.rows.isEmpty && others.isEmpty, "\(key) on `kill launchd` lists \(launcher.rows.count) rows, also \(others.prefix(3))")
+
+        try await launcher.type("")
+        #expect(launcher.rows.count > 5 && launcher.rows.allSatisfy(Self.isProcess), "without the filter the list is whole")
+    }
+
+    /// Return ends the selected process at once, so the second half of a double press must not reach the list the first
+    /// half opened. Holding a key down is no second press either.
+    @Test @MainActor
+    func pressingTwiceOnTheKillRowEndsNoProcess() async throws {
+        typealias Press = @MainActor (PublicIPLookupRegressionTests.Launcher, Bool) throws -> Void
+        let presses: [(name: String, press: Press)] = [
+            ("Return", { try $0.sendKey(36, "\r", isARepeat: $1) }),
+            ("⌘1", { try $0.sendKey(18, "1", with: .command, isARepeat: $1) }),
+            ("⌥1", { try $0.sendKey(18, "1", with: .option, isARepeat: $1) })
+        ]
+        for (name, press) in presses {
+            let launcher = try PublicIPLookupRegressionTests.Launcher()
+            defer { launcher.close() }
+            try await launcher.openWindow()
+            try await launcher.type("kill")
+            launcher.watchForManyRows()
+            // Again and again while the list loads, and for a quarter of a second once it is on screen.
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < min(deadline, launcher.manyRowsSince?.addingTimeInterval(0.25) ?? deadline) {
+                try press(launcher, false)
+                try await launcher.wait(0.05)
+            }
+            try await launcher.waitForManyRows()
+            #expect(launcher.rows.count > 5 && launcher.rows.allSatisfy(Self.isProcess), "precondition: \(name) lists the processes")
+            #expect(launcher.carriedOut == [], "\(name) pressed again right after the list came up")
+
+            try await launcher.wait(0.5)
+            for _ in 0..<3 {
+                try press(launcher, true)
+                try await launcher.wait(0.03)
+            }
+            #expect(launcher.carriedOut == [], "\(name) held down")
+
+            let first = try #require(launcher.rows.first?.title)
+            try press(launcher, false)
+            try await launcher.wait { !launcher.carriedOut.isEmpty }
+            #expect(launcher.carriedOut == ["Kill (SIGTERM): \(first)"], "\(name) pressed after reading the list")
+        }
+    }
+
+    /// The Launcher forgets its text when it is opened long after it was closed, not while it stays open.
+    @Test @MainActor
+    func searchInTheMenuBarMenuKeepsWhatAPinnedLauncherShows() async throws {
+        let launcher = try PublicIPLookupRegressionTests.Launcher(keepsTextFor: 0)
+        defer { launcher.close() }
+        try await launcher.openWindow()
+        launcher.closeWindow()
+        try await launcher.openWindow()
+        try await launcher.type("kill")
+        try await launcher.pressTab()
+        launcher.pin()
+        try await launcher.clickSearchInTheMenuBarMenu()
+        #expect(launcher.isOpen && launcher.listTitle != nil && launcher.rows.count > 5 && launcher.rows.allSatisfy(Self.isProcess), "the open Launcher was emptied: \(launcher.rows.count) rows, list \(launcher.listTitle ?? "none")")
+
+        launcher.closeWindow()
+        try await launcher.openWindow()
+        #expect(launcher.listTitle == nil && launcher.text.isEmpty, "opened again later, it starts empty")
     }
 }

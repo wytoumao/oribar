@@ -69,7 +69,7 @@ module.exports = {
     rows: [
       ['Translate text or a screenshot', 'the text to translate', 'Google Translate’s public endpoint by default. Any other service you turn on gets the text too'],
       ['AI chat', 'your messages', 'the provider you set up. It does nothing without a key'],
-      ['Look up an IP address', 'the IP address', 'ip-api.com'],
+      ['Look up an IP address', 'the IP address', 'ipwho.is'],
       ['Web search', 'your search words', 'your browser opens the search engine you picked'],
     ],
   },
@@ -79,11 +79,13 @@ module.exports = {
     ['Grant two permissions', 'Accessibility lets Oribar paste into other apps and move windows. Screen Recording is for screenshots, text recognition and recording. macOS asks when you first need them.'],
   ],
   log: [
+    ['1.0.7', '2026-12-27', 'December 27, 2026', [
+      'Looking up an IP address works again. Type <code>ip</code> and any public address, then press Tab.',
+      'When Tab or Return opens a list in the launcher, such as the processes behind <code>kill</code>, you can type to filter it. It no longer drops back into a normal search.']],
     ['1.0.6', '2026-12-20', 'December 20, 2026', [
       'The launcher keeps up with the pointer when you drag it. On a 60 Hz display the window now trails by 2.5 ms instead of 17 ms (median). Guide lines no longer flash across the screen.',
       'The download is signed with a new certificate. If you upgrade from 1.0.4 or earlier, you have to grant the permissions once more.']],
     ['1.0.5', '2026-12-19', 'December 19, 2026', ['Double-clicking a clipboard item without the paste permission now tells you why and asks for it. Launch at Login really works now.']],
-    ['1.0.4', '2026-12-19', 'December 19, 2026', ['You can drag the launcher by the empty space at the left of its search bar. Clicking elsewhere closes an open filter menu.']],
   ],
 
   tools: {

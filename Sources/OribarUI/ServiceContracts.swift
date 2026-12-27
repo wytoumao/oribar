@@ -1325,6 +1325,11 @@ public final class LauncherViewModel: ObservableObject {
     /// The row whose mode is open (Tab), kept from the moment it opens: its list then takes the place of `items`, so
     /// looking for the row there again lost the mode at the first keystroke (BUG-O46).
     private var openedRow: SearchItem?
+    /// When the list that an action opened has been on screen long enough to be read (`distantFuture`: it is still
+    /// loading). A press before that is the second half of a double press, and in the process list it would end the first
+    /// process (BUG-O47).
+    private var listReadyAt = Date.distantPast
+    private var isListSettling: Bool { openedRow != nil && Date() < listReadyAt }
     private var queryCancellable: AnyCancellable?
     private var lastRowClickIndex: Int?
     private var lastRowClickAt: TimeInterval = 0
@@ -1412,6 +1417,9 @@ public final class LauncherViewModel: ObservableObject {
                 return
             }
             self.items = results
+            if self.listReadyAt == .distantFuture {
+                self.listReadyAt = Date().addingTimeInterval(Self.minimumConfirmationInterval)
+            }
             self.lastCompletedQuery = raw
             self.selectedItemIndex = 0
             self.selectedDockActionIndex = 0
@@ -1490,13 +1498,20 @@ public final class LauncherViewModel: ObservableObject {
             return
         }
         if item.supportsSecondaryMode {
-            activeExtensionID = item.id
-            activeExtensionTitle = item.alias ?? item.title
-            queryText = ""
-            refreshSearch()
+            openList(of: item)
         } else {
             isMetadataMode.toggle()
         }
+    }
+
+    /// Shows the row's own list in place of the results: Tab, and Return on a row whose action is to open it (BUG-O47).
+    private func openList(of row: SearchItem) {
+        activeExtensionID = row.id
+        activeExtensionTitle = row.alias ?? row.title
+        openedRow = row
+        // The keyword that found the row is no filter for its list. What follows it is: `kill chrome`.
+        queryText = row.metadata["filter"] ?? ""
+        refreshSearch()
     }
 
     public func exitSecondaryModeOrNavigateUp() {
@@ -1557,6 +1572,7 @@ public final class LauncherViewModel: ObservableObject {
     }
 
     public func executeSelectedAction(at dockIndex: Int? = nil) {
+        guard !isListSettling else { return }
         if isSearching && lastCompletedQuery != queryText {
             let targetQuery = queryText
             let search = makeSearch(for: SearchQuery(rawText: targetQuery, mode: searchMode, activeExtensionID: activeExtensionID))
@@ -1610,7 +1626,10 @@ public final class LauncherViewModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let result = try? await searchService.execute(action: action, on: item)
-            if let mode = result?.enteredExtensionMode {
+            if case .inAppSearch = result?.enteredExtensionMode {
+                self.openList(of: item)
+                self.listReadyAt = .distantFuture
+            } else if let mode = result?.enteredExtensionMode {
                 self.onOpenSecondaryWindow?(mode)
             }
             if let updated = result?.updatedQuery {
@@ -1652,7 +1671,7 @@ public final class LauncherViewModel: ObservableObject {
 
     public func executeRow(at visibleNumber: Int) {
         let idx = visibleNumber - 1
-        guard items.indices.contains(idx) else { return }
+        guard items.indices.contains(idx), !isListSettling else { return }
         // Execute exactly the row the user sees now, even if a newer search is still in flight;
         // re-querying first could shift indices and run a different (fresh first) result.
         let visibleItem = items[idx]

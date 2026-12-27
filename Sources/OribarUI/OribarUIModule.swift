@@ -439,11 +439,8 @@ public final class OribarUICoordinator: SelfTestCaptureProviding {
         case .launcher:
             dismissOtherFloatingPanels(except: "launcher")
             launcherController.show()
-        case .inAppSearch(let extID, let title):
-            dismissOtherFloatingPanels(except: "launcher")
-            launcherViewModel.activeExtensionID = extID
-            launcherViewModel.activeExtensionTitle = title
-            launcherController.show()
+        case .inAppSearch:
+            break // The Launcher is already open: its view model shows the row's list there.
         case .fileNavigation(let path):
             dismissOtherFloatingPanels(except: "launcher")
             launcherViewModel.inlineFilePath = path

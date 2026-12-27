@@ -1170,6 +1170,43 @@ guard waitUntil(1.0, { launcherWindowBounds() == nil }) else {
     fail("Launcher did not close on Esc after the IP lookup")
 }
 
+// 4a2. Return on the kill row (BUG-O47). Exactly one Return, sent only while that row is the selected one: Return in the
+// list it opens would really end a process.
+let s4a2Start = Date()
+openURL("oribar://search?q=kill")
+// The buttons at the bottom belong to the selected row, so this one says that Return goes to the kill row.
+guard waitUntil(3.0, { launcherAXWindow().map { axTextsContain($0, ["Browse Processes", "浏览进程"]) } ?? false }) else {
+    fail("G-KILL: typing `kill` did not select its row")
+}
+assertFrontmostOribar()
+Thread.sleep(forTimeInterval: 0.3)
+sendKey(keyCode: 36) // Return, once
+var s4a2Texts: [String] = []
+func processRowsShown() -> [String] {
+    var texts: [(String, CGRect)] = []
+    if let win = launcherAXWindow() { collectAXTexts(win, out: &texts) }
+    s4a2Texts = texts.map(\.0)
+    return s4a2Texts.filter { $0.hasPrefix("PID ") }
+}
+guard waitUntil(5.0, pollInterval: 0.1, { Set(processRowsShown()).count > 5 }) else {
+    fail("BUG-O47: Return on the kill row did not list the running processes: \(s4a2Texts)")
+}
+sendUnicode("launchd", delayUs: 40_000)
+guard waitUntil(5.0, pollInterval: 0.1, { let rows = processRowsShown(); return !rows.isEmpty && rows.allSatisfy { $0.contains("launchd") } }) else {
+    fail("BUG-O47: typing launchd did not filter the process list: \(s4a2Texts)")
+}
+let sh5a2 = captureScreen("05a2_launcher_kill_return.png", caption: "kill 按回车列出进程，接着键入 launchd 只剩匹配的进程（没有结束任何进程）")
+sendKey(keyCode: 48, flags: .maskShift) // Shift+Tab
+guard waitUntil(1.0, { processRowsShown().isEmpty }) else {
+    fail("G-KILL: Shift+Tab did not leave the process list")
+}
+sendKey(keyCode: 53)
+guard waitUntil(1.0, { launcherWindowBounds() == nil }) else {
+    fail("Launcher did not close on Esc after the process list")
+}
+print("PASS: Return on the kill row lists the processes, typing filters them, nothing was ended")
+recordStep("启动器 kill + 回车列出进程，再键入筛选", start: s4a2Start, detail: "只按一次回车，列出进程；键入 launchd 后只剩匹配的进程；没有结束任何进程", screenshot: sh5a2)
+
 // 4b. BUG-O34: filter popover closes on an outside click and on Esc (Esc closes the popover first, not the Launcher)
 let s4bStart = Date()
 openURL("oribar://search?q=bd")

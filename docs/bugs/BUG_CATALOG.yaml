@@ -437,3 +437,14 @@ bugs:
     expected_failure_pattern: "BUG-O46: typing after Tab on the kill row ran a normal search instead of filtering the processes"
     user_input: "Open the Launcher, type kill, press Tab, then type part of a process name"
     expected_output: "Only processes whose name matches; nothing when none does; the whole list again when the text is cleared; Shift+Tab returns to normal search"
+
+  - id: BUG-O47
+    title: "Return on a row that opens a list (kill, bookmark, cd, json) keeps the keyword as the list's filter, or empties the Launcher when it was last closed more than 20 s ago"
+    buggy_commit: 76661941d679007c80c435c713454cf6c37744f8
+    fix_commit: 6c59432
+    status: fixed
+    build_cmd: ""
+    test_cmd: "./scripts/verify_replay_swift_test.sh returnOnTheKillRowListsTheProcesses"
+    expected_failure_pattern: "BUG-O47: Return on the kill row did not list the running processes"
+    user_input: "Open the Launcher, type kill and press Return"
+    expected_output: "The same list as Tab: the running processes, with an empty search field to filter them (kill chrome starts with chrome as the filter). Pressing twice quickly or holding the key ends no process (live E2E step 4a2)"

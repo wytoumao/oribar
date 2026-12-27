@@ -19,9 +19,6 @@ The token needs write access to Workers Scripts and Workers Routes. Never put it
 2. In `src/zh.js` and `src/en.js`, add the version to the top of `log` and drop the oldest one.
 3. Run `./deploy.sh`. The DMG must already be on the GitHub release page, because the button links to it.
 
-The first release after 1.0.6 looks up IP addresses at `ipwho.is`. When it is out, change `ip-api.com` in
-`network.rows` of `src/zh.js` and `src/en.js`, then delete this paragraph.
-
 ## Where things are
 
 - `src/zh.js` and `src/en.js` hold every word. Both have the same keys, and the build stops if a word

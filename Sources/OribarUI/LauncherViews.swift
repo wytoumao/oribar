@@ -1378,7 +1378,7 @@ public final class LauncherPanelController {
     public func show(initialQuery: String? = nil) {
         if let initialQuery {
             viewModel.queryText = initialQuery
-        } else if let lastDismissedAt {
+        } else if !isVisible, let lastDismissedAt {
             let retain = TimeInterval(settingsStore.snapshot.retainQuerySeconds)
             if Date().timeIntervalSince(lastDismissedAt) > retain {
                 viewModel.queryText = ""
@@ -1616,7 +1616,7 @@ public final class LauncherPanelController {
                 return true
             case "1", "2", "3", "4", "5", "6", "7", "8", "9":
                 if let n = Int(chars) {
-                    viewModel.executeRow(at: n)
+                    if !event.isARepeat { viewModel.executeRow(at: n) }
                     return true
                 }
             case "q":
@@ -1641,7 +1641,7 @@ public final class LauncherPanelController {
 
         // Option+1..9 dock execution
         if mods == .option, let n = Int(chars), (1...9).contains(n) {
-            viewModel.executeSelectedAction(at: n - 1)
+            if !event.isARepeat { viewModel.executeSelectedAction(at: n - 1) }
             return true
         }
 
