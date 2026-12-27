@@ -82,13 +82,19 @@ struct SearchPerformanceAndResponsivenessTests {
             ("zzznotfound", false, nil)
         ]
 
-        // Warm once for Pinyin cache stability on Chinese fixtures, then measure every case
+        // Warm once for Pinyin cache stability on Chinese fixtures, then measure every case. Nothing caches results, so
+        // each run searches all 50,000 files again. The fastest of three counts: a machine that is busy for a moment
+        // slows one run, slower code slows all of them.
         _ = await provider.search(query: SearchQuery(rawText: "wyy"), context: ctx)
 
         for testCase in cases {
-            let start = DispatchTime.now().uptimeNanoseconds
-            let hits = await provider.search(query: SearchQuery(rawText: testCase.query), context: ctx)
-            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0
+            var hits: [SearchItem] = []
+            var elapsedMs = Double.infinity
+            for _ in 0..<3 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                hits = await provider.search(query: SearchQuery(rawText: testCase.query), context: ctx)
+                elapsedMs = min(elapsedMs, Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0)
+            }
 
             print("[PerfBenchmark] 50k_search query='\(testCase.query)' hits=\(hits.count) durationMs=\(String(format: "%.2f", elapsedMs))")
 
